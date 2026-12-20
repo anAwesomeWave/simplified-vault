@@ -1,0 +1,83 @@
+# Prometheus simple-vault: встроенные метрики всех компонентов и метрики приложений.
+# Prometheus подключён к сегментам сети, где живут цели (см. docker-compose.yml),
+# и не создаёт новых путей между самими сервисами. Реплики gateway/auth/secrets
+# находятся через Docker DNS, поэтому каждая реплика — отдельный instance.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    stack: simple-vault
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # --- приложения (собственные метрики vault_* + go_* / process_*) ---
+  - job_name: gateway
+    dns_sd_configs:
+      - names: [gateway]
+        type: A
+        port: 9000
+        refresh_interval: 15s
+  - job_name: auth
+    dns_sd_configs:
+      - names: [auth]
+        type: A
+        port: 9000
+        refresh_interval: 15s
+  - job_name: secrets
+    dns_sd_configs:
+      - names: [secrets]
+        type: A
+        port: 9000
+        refresh_interval: 15s
+  - job_name: notification
+    dns_sd_configs:
+      - names: [notification]
+        type: A
+        port: 9000
+        refresh_interval: 15s
+
+  # --- граница: WAF (nginx) и балансировщик (HAProxy) ---
+  - job_name: haproxy
+    static_configs:
+      - targets: ["haproxy:8404"]
+  - job_name: nginx
+    static_configs:
+      - targets: ["nginx-exporter:9113"]
+
+  # --- данные и очереди ---
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter-auth:9187"]
+        labels: {node: postgres-auth, database: auth_db}
+      - targets: ["postgres-exporter-secrets:9187"]
+        labels: {node: postgres-secrets, database: secrets_db}
+      - targets: ["postgres-exporter-secrets-replica:9187"]
+        labels: {node: postgres-secrets-replica, database: secrets_db}
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["rabbitmq-1:15692"]
+        labels: {node: rabbitmq-1}
+      - targets: ["rabbitmq-2:15692"]
+        labels: {node: rabbitmq-2}
+      - targets: ["rabbitmq-3:15692"]
+        labels: {node: rabbitmq-3}
+
+  # --- хост Linux и подсистемы мониторинга ---
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+  - job_name: elasticsearch
+    static_configs:
+      - targets: ["elasticsearch-exporter:9114"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]

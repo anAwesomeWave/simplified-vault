@@ -1,0 +1,12 @@
+# ElastAlert2: уведомления по журналам из Elasticsearch.
+# Письма уходят в Mailpit (https://127.0.0.1:8025) на адрес soc@vault.local.
+rules_folder: /opt/elastalert/rules
+run_every:
+  seconds: 30
+buffer_time:
+  minutes: 15
+es_host: elasticsearch
+es_port: 9200
+writeback_index: elastalert_status
+alert_time_limit:
+  days: 1

@@ -1,0 +1,39 @@
+# Filebeat читает журналы всех контейнеров стека (stdout/stderr, драйвер json-file)
+# прямо с хоста и отправляет их в Logstash. Приложениям ничего настраивать не нужно:
+# все компоненты пишут журналы в stdout.
+filebeat.inputs:
+  - type: filestream
+    id: docker-containers
+    paths:
+      - /var/lib/docker/containers/*/*.log
+    parsers:
+      - container:
+          stream: all
+          format: docker
+    prospector.scanner.check_interval: 5s
+
+processors:
+  # Имена контейнера, сервиса Compose и т.д. из Docker API (сокет только на чтение).
+  - add_docker_metadata:
+      host: "unix:///var/run/docker.sock"
+  # Только контейнеры проекта simple-vault-stack.
+  - drop_event:
+      when:
+        not:
+          equals:
+            container.labels.com_docker_compose_project: simple-vault-stack
+  # Собственные журналы подсистемы ELK не собираются: иначе она индексирует сама себя.
+  - drop_event:
+      when:
+        or:
+          - equals: {container.labels.com_docker_compose_service: elasticsearch}
+          - equals: {container.labels.com_docker_compose_service: logstash}
+          - equals: {container.labels.com_docker_compose_service: kibana}
+          - equals: {container.labels.com_docker_compose_service: filebeat}
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: warning
+logging.to_stderr: true
+logging.to_files: false

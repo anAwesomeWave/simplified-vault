@@ -18,16 +18,33 @@ import (
 )
 
 type Service struct {
-	db      *pgxpool.Pool
-	cache   *redis.Client
-	cipher  *secure.Cipher
-	baseURL string
+	db       *pgxpool.Pool
+	cache    *redis.Client
+	cipher   *secure.Cipher
+	baseURL  string
+	observer CacheObserver
 }
+
+// CacheObserver receives the result of every Redis lookup: "hit", "miss" or "error".
+type CacheObserver interface{ CacheLookup(result string) }
 
 var _ domain.Service = (*Service)(nil)
 
 func New(db *pgxpool.Pool, cache *redis.Client, encryption *secure.Cipher, baseURL string) *Service {
 	return &Service{db: db, cache: cache, cipher: encryption, baseURL: strings.TrimRight(baseURL, "/")}
+}
+
+// WithCacheObserver sets an optional observer for cache lookups.
+func (s *Service) WithCacheObserver(observer CacheObserver) *Service {
+	s.observer = observer
+	return s
+}
+
+// OutboxPending counts events not yet delivered to RabbitMQ.
+func (s *Service) OutboxPending(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM outbox`).Scan(&count)
+	return count, err
 }
 
 type secret struct {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/anAwesomeWave/simplified-vault/auth/internal/models"
 )
 
@@ -20,4 +22,10 @@ type PasswordHasher interface {
 type TokenIssuer interface {
 	Issue(user *models.User) (string, error)
 	TTL() time.Duration
+}
+
+// TokenVerifier проверяет access-токены, выпущенные TokenIssuer (подпись,
+// алгоритм, exp, iss, aud), и возвращает id пользователя из токена
+type TokenVerifier interface {
+	Verify(token string) (uuid.UUID, error)
 }

@@ -16,9 +16,13 @@ services:
       DB_NAME: auth_db
       DB_PASSWORD_FILE: /run/secrets/postgres_auth_password
       JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+      METRICS_ADDR: ":9000"
+      BOOTSTRAP_ADMIN_EMAIL: admin@vault.local
+      BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
     secrets:
       - jwt_private_key
       - postgres_auth_password
+      - admin_password
     depends_on:
       postgres-auth:
         condition: service_healthy
@@ -27,6 +31,7 @@ services:
       - dev        # только для разработки: в общем стеке auth сидит в gw-auth за gateway
     ports:
       - "127.0.0.1:8000:8000"
+      - "127.0.0.1:9000:9000"   # /metrics, только для разработки
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -64,3 +69,5 @@ secrets:
     file: ./.secrets/jwt_private_key.pem
   postgres_auth_password:
     file: ./.secrets/postgres_auth_password
+  admin_password:
+    file: ./.secrets/admin_password

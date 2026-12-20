@@ -424,3 +424,30 @@ func TestIntegrationConcurrentDecisionsHaveOneWinner(t *testing.T) {
 		t.Fatalf("decision events: %d %v", events, err)
 	}
 }
+
+type cacheResults []string
+
+func (c *cacheResults) CacheLookup(result string) { *c = append(*c, result) }
+
+func TestIntegrationCacheObserverAndOutboxCount(t *testing.T) {
+	s, ctx := integrationService(t)
+	if s.cache == nil {
+		t.Skip("set TEST_REDIS_ADDR to check cache lookups")
+	}
+	var results cacheResults
+	s.WithCacheObserver(&results)
+	owner := testUser("owner")
+	created := createTestSecret(t, s, ctx, owner)
+	for i := 0; i < 2; i++ {
+		if opened, err := s.Open(ctx, owner, created.ID, "192.0.2.11"); err != nil || opened == nil {
+			t.Fatalf("owner open: %#v %v", opened, err)
+		}
+	}
+	if strings.Join(results, ",") != "miss,hit" {
+		t.Fatalf("cache lookups: %v", results)
+	}
+	// secret.created and two secret.viewed events; no publisher runs in tests.
+	if pending, err := s.OutboxPending(ctx); err != nil || pending != 3 {
+		t.Fatalf("outbox pending: %d %v", pending, err)
+	}
+}

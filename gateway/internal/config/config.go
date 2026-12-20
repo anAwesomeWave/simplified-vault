@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+
+	"simple-vault/gateway/internal/acl"
 )
 
 type Config struct {
@@ -17,6 +19,11 @@ type Config struct {
 	LoginLimit    int
 	TLSCertFile   string
 	TLSKeyFile    string
+	// MetricsAddr is the separate Prometheus listener; empty disables it.
+	MetricsAddr string
+	// TrustedProxies may set X-Real-IP (the HAProxy network).
+	TrustedProxies acl.Prefixes
+	ACL            acl.Policy
 }
 
 func Load() (Config, error) {
@@ -46,6 +53,23 @@ func Load() (Config, error) {
 	}
 	if c.PublicKeyFile == "" {
 		return Config{}, errors.New("JWT_PUBLIC_KEY_FILE must not be empty")
+	}
+	c.MetricsAddr = env("METRICS_ADDR", ":9000")
+	if c.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
+			return Config{}, errors.New("METRICS_ADDR must be host:port or empty")
+		}
+	}
+	for _, list := range []struct {
+		name   string
+		target *acl.Prefixes
+	}{
+		{"TRUSTED_PROXY_CIDRS", &c.TrustedProxies}, {"ACL_ALLOW_CIDRS", &c.ACL.Allow},
+		{"ACL_DENY_CIDRS", &c.ACL.Deny}, {"ADMIN_ALLOW_CIDRS", &c.ACL.Admin},
+	} {
+		if *list.target, err = acl.ParsePrefixes(os.Getenv(list.name)); err != nil {
+			return Config{}, fmt.Errorf("%s: %w", list.name, err)
+		}
 	}
 	return c, nil
 }

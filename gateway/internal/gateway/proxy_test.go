@@ -46,13 +46,20 @@ func verifierAndToken(t *testing.T) (*auth.Verifier, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return verifier, tokenFor(t, "user", auth.PermSecretsCreate, auth.PermSecretsRead, auth.PermSecretsManage)
+}
+
+// tokenFor signs a token for the fixture user with the given role and permissions.
+func tokenFor(t *testing.T, role string, permissions ...string) string {
+	t.Helper()
 	token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 		"user_id": userID, "email": userEmail, "iss": "auth", "aud": []string{"secrets"}, "exp": time.Now().Add(15 * time.Minute).Unix(),
+		"role": role, "permissions": permissions,
 	}).SignedString(signingKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return verifier, token
+	return token
 }
 
 func target(t *testing.T, address string) *url.URL {

@@ -1,0 +1,32 @@
+# АЛЕРТ (сбой): пользователи получают ошибки 5xx.
+# Источник — журнал WAF: через него проходит весь трафик, поэтому правило видит
+# сбой любого звена (HAProxy без живых серверов -> 503, gateway без auth -> 502 ...).
+# Проверка: make demo-outage (останавливает все реплики auth и шлёт запросы входа).
+name: "ALERT: сбой — ответы 5xx"
+type: frequency
+index: vault-logs-*
+num_events: 5
+timeframe:
+  minutes: 1
+filter:
+  - query:
+      query_string:
+        query: 'service.keyword:"waf" AND http_status:[500 TO 599]'
+realert:
+  minutes: 5
+alert:
+  - email
+email:
+  - soc@vault.local
+from_addr: elastalert@vault.local
+smtp_host: mailpit
+smtp_port: 1025
+alert_subject: "[ALERT] simple-vault: сбой — не меньше 5 ответов 5xx за минуту"
+alert_text: |
+  Пользователи получают ошибки сервера (5xx). Проверьте `make ps`,
+  дашборд «simple-vault — WAF и балансировщик» и журнал HAProxy в Kibana
+  (service:haproxy). Последний запрос: {} {} -> {}
+alert_text_args:
+  - app.method
+  - app.uri
+  - http_status

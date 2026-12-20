@@ -93,6 +93,45 @@ X-Real-IP: 2001:db8::42
 `target_session_attrs=read-write`: драйвер выбирает узел, который принимает запись,
 поэтому после переключения на standby перенастраивать сервис не нужно.
 
+## Метрики и журнал запросов
+
+Метрики Prometheus отдаются отдельным HTTP-листенером на `METRICS_ADDR` (по умолчанию
+`:9000`; пустое значение отключает листенер). На нём есть только `GET /metrics`, через
+API-порт `/metrics` недоступен (404). Порт не публикуется: Prometheus забирает
+`<реплика>:9000/metrics` по внутренней сети. Листенер останавливается после дренажа API,
+поэтому метрики доступны и во время остановки. Реестр собственный: метрики сервиса,
+Go runtime (`go_*`) и процесса (`process_*`).
+
+| Метрика | Тип | Метки | Смысл |
+| --- | --- | --- | --- |
+| `vault_secrets_http_requests_total` | counter | `route`, `method`, `code` | HTTP-запросы |
+| `vault_secrets_http_request_duration_seconds` | histogram | `route` | Время обработки запроса |
+| `vault_secrets_created_total` | counter | — | Созданные секреты |
+| `vault_secrets_open_total` | counter | `result`: `granted`, `pending`, `forbidden`, `not_found`, `error` | Попытки открыть секрет |
+| `vault_secrets_access_decisions_total` | counter | `decision`: `approve`, `deny` | Решения автора по запросам |
+| `vault_secrets_revocations_total` | counter | `kind`: `secret`, `access` | Отзыв секрета / одобренного доступа |
+| `vault_secrets_outbox_pending` | gauge | — | Событий в outbox, ещё не доставленных в RabbitMQ |
+| `vault_secrets_cache_requests_total` | counter | `result`: `hit`, `miss`, `error` | Обращения к кэшу Redis при чтении секрета |
+
+`route` — шаблон маршрута `ServeMux`, например `GET /secrets/{id}`, а не путь: UUID в метки
+не попадают. Запросы, отклонённые до внутреннего маршрутизатора, помечаются внешним
+шаблоном (`/secrets/` для 401), неизвестные пути — `/`, остальное — `other`. `method`
+вне стандартного набора сводится к `other`. Бизнес-счётчики учитываются по итогу
+обработки запроса. `vault_secrets_outbox_pending` обновляет фоновая задача раз в 15 секунд
+(запрос `count(*)` с таймаутом 3 секунды), а не каждый scrape; при ошибке остаётся
+прежнее значение. Рост этой метрики означает, что события не уходят в RabbitMQ.
+
+Каждый запрос пишется в stdout одной JSON-строкой `"msg":"http request"` с полями
+`method`, `route`, `status`, `duration_ms`, `user_id` (из `X-User-ID`, если gateway его
+передал и он корректен) и `client_ip` (из `X-Real-IP`, иначе адрес соединения). Ответы 5xx
+пишутся с уровнем `WARN`, остальные — `INFO`; успешные `GET /health/live` не пишутся.
+Тела запросов и ответов, заголовки, названия и тексты секретов, email в журнал не попадают.
+
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `HTTP_ADDR` | `:8000` | Адрес API |
+| `METRICS_ADDR` | `:9000` | Адрес `/metrics`; пусто — метрики не слушаются |
+
 `make build` собирает бинарник, `make run` запускает его с окружением вызывающего,
 `make check` проверяет форматирование, `go vet` и тесты с `-race`.
 `make integration` собирает и запускает Compose, затем прогоняет тесты всех 8 ручек,

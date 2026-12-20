@@ -7,6 +7,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/mail"
 	"net/url"
 	"os"
@@ -20,6 +21,9 @@ type Config struct {
 	// HealthAddr - адрес HTTP /healthz для Docker HEALTHCHECK. По умолчанию
 	// только loopback: снаружи контейнера к notification соединений нет
 	HealthAddr string
+	// MetricsAddr - адрес HTTP /metrics для Prometheus во внутренней сети.
+	// Пустое значение отключает метрики
+	MetricsAddr string
 
 	RabbitHost         string
 	RabbitPort         int
@@ -53,6 +57,16 @@ func Load() (Config, error) {
 		SMTPHelo:           env("SMTP_HELO", "notification"),
 		MailFrom:           env("MAIL_FROM", "Сервис передачи секретов <no-reply@vault.local>"),
 		PublicBaseURL:      strings.TrimRight(env("PUBLIC_BASE_URL", "https://localhost"), "/"),
+	}
+	// METRICS_ADDR="" отключает метрики, поэтому пустое значение не заменяется умолчанием
+	c.MetricsAddr = ":9000"
+	if v, ok := os.LookupEnv("METRICS_ADDR"); ok {
+		c.MetricsAddr = strings.TrimSpace(v)
+	}
+	if c.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
+			return Config{}, fmt.Errorf("config: METRICS_ADDR must be host:port")
+		}
 	}
 	var err error
 	if c.RabbitPort, err = portEnv("RABBITMQ_PORT", "5672"); err != nil {

@@ -30,6 +30,15 @@ type Config struct {
 	JWTPrivateKeyFile string
 	JWTIssuer         string
 	JWTAudience       string
+
+	// MetricsAddr - адрес listener'а с GET /metrics; пустая строка отключает метрики
+	MetricsAddr string
+
+	// BootstrapAdminEmail - email администратора, которого создать при старте,
+	// если его ещё нет; пустая строка - не создавать
+	BootstrapAdminEmail string
+	// BootstrapAdminPasswordFile - файл с паролем этого администратора (Docker secret)
+	BootstrapAdminPasswordFile string
 }
 
 func Load() (Config, error) {
@@ -44,6 +53,11 @@ func Load() (Config, error) {
 		JWTPrivateKeyFile: env("JWT_PRIVATE_KEY_FILE", "/run/secrets/jwt_private_key"),
 		JWTIssuer:         env("JWT_ISSUER", "auth"),
 		JWTAudience:       env("JWT_AUDIENCE", "secrets"),
+
+		MetricsAddr: envAllowEmpty("METRICS_ADDR", ":9000"),
+
+		BootstrapAdminEmail:        env("BOOTSTRAP_ADMIN_EMAIL", ""),
+		BootstrapAdminPasswordFile: env("BOOTSTRAP_ADMIN_PASSWORD_FILE", "/run/secrets/admin_password"),
 	}
 	port, err := strconv.Atoi(env("DB_PORT", "5432"))
 	if err != nil || port <= 0 || port > 65535 {
@@ -70,6 +84,15 @@ func ReadSecretFile(path string) (string, error) {
 func env(key, def string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		return v
+	}
+	return def
+}
+
+// envAllowEmpty как env, но явно заданная пустая строка остаётся пустой
+// (так отключаются необязательные компоненты, например метрики)
+func envAllowEmpty(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return strings.TrimSpace(v)
 	}
 	return def
 }

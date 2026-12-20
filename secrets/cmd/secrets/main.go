@@ -19,6 +19,7 @@ import (
 	"simple-vault/secrets/internal/core"
 	"simple-vault/secrets/internal/events"
 	"simple-vault/secrets/internal/httpapi"
+	"simple-vault/secrets/internal/metrics"
 	"simple-vault/secrets/internal/secure"
 )
 
@@ -73,15 +74,16 @@ func run(logger *slog.Logger) error {
 	if err := cache.Ping(startupCtx).Err(); err != nil {
 		logger.Warn("Redis unavailable; continuing with PostgreSQL")
 	}
-	service := core.New(db, cache, cipher, cfg.PublicBaseURL)
-	handler := httpapi.New(service, logger, 10*time.Second)
+	m := metrics.New()
+	service := core.New(db, cache, cipher, cfg.PublicBaseURL).WithCacheObserver(m)
+	handler := httpapi.New(service, logger, m, 10*time.Second)
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
 	listener, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	publisher := events.New(cfg.RabbitMQURL, logger)
-	return app.Serve(ctx, server, listener, 15*time.Second, logger,
+	workers := []func(context.Context){
 		func(workerCtx context.Context) {
 			if err := publisher.Run(workerCtx, db); err != nil {
 				logger.Error("event publisher stopped")
@@ -102,7 +104,18 @@ func run(logger *slog.Logger) error {
 					done()
 				}
 			}
-		})
+		},
+	}
+	// Metrics run as workers: they are stopped only after the API has drained.
+	if cfg.MetricsAddr != "" {
+		metricsListener, err := net.Listen("tcp", cfg.MetricsAddr)
+		if err != nil {
+			_ = listener.Close()
+			return fmt.Errorf("metrics listen: %w", err)
+		}
+		workers = append(workers, m.ServeWorker(metricsListener, logger), m.OutboxWorker(service.OutboxPending, 15*time.Second, 3*time.Second, logger))
+	}
+	return app.Serve(ctx, server, listener, 15*time.Second, logger, workers...)
 }
 
 func healthcheck() error {

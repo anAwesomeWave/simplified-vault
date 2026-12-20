@@ -1,24 +1,50 @@
-API gateway на Go для `simple-vault`: проверка JWT, проксирование и ограничение
-частоты входа. Баз данных и других зависимостей у gateway нет.
+API gateway на Go для `simple-vault`: проверка JWT, RBAC, ACL по IP, проксирование,
+ограничение частоты входа и метрики Prometheus. Баз данных у gateway нет.
 
 | Маршрут | Поведение |
 | --- | --- |
 | `GET /`, `GET /assets/*` | Svelte-интерфейс, если задан `FRONTEND_DIR` (в Docker — `/frontend`) |
 | `GET /secrets/{id}` с `Accept: text/html` | Интерфейс по ссылке из письма; запросы JSON проходят обычную JWT-проверку |
+| `GET /health/live` | Проверка живости; ACL и журнал доступа к ней не применяются |
 | `POST /auth/register` | Передача запроса в `AUTH_URL` без JWT |
-| `POST /auth/login` | Передача в `AUTH_URL`, по умолчанию не более 5 запросов в минуту с IP; затем 429 |
-| Восемь операций `/secrets` | Проверка JWT и передача в `SECRETS_URL` |
+| `POST /auth/login` | Передача в `AUTH_URL`, по умолчанию не более 5 запросов в минуту с IP клиента; затем 429 |
+| `GET /auth/me` | Проверка JWT, передача в auth вместе с `Authorization` |
+| `/auth/admin/*` | Проверка JWT и `ADMIN_ALLOW_CIDRS`; `GET` требует `users:read`, остальное — `users:manage` |
+| Восемь операций `/secrets` | Проверка JWT и прав, передача в `SECRETS_URL` |
 | Остальное | 404 |
 
+Права для `/secrets`: `POST /secrets` — `secrets:create`; `GET /secrets`,
+`/secrets/shared`, `/secrets/{id}` — `secrets:read`; `DELETE /secrets/{id}` и все
+вложенные операции (история, решения по доступу, отзыв) — `secrets:manage`. Недостаток прав — 403 `forbidden`. Роли и их права
+определяет auth (`admin`, `user`, `reader`, `auditor`) и передаёт в JWT (`role`,
+`permissions`); auth дополнительно сверяет роль с БД на `/auth/me` и `/auth/admin/*`.
+
 Gateway принимает `Authorization: Bearer <JWT>` с подписью RS256, действующим `exp`,
-`iss == "auth"`, `aud`, содержащим `"secrets"`, ненулевым `user_id` (UUID) и email
-без отображаемого имени. Проверяются `iat`/`nbf`, если они переданы. Публичный RSA-ключ auth
-должен быть не короче 2048 бит. Gateway удаляет клиентские `X-User-ID`,
-`X-User-Email`, `X-Real-IP` и устанавливает их из проверенной личности и IP соединения.
-Заголовок `Authorization` в secrets не передаётся. IP из присланных клиентом
-`Forwarded` / `X-Forwarded-For` не используется для идентификации и ограничения входа.
+`iss == "auth"`, `aud`, содержащим `"secrets"`, ненулевым `user_id` (UUID), email
+без отображаемого имени и непустой ролью. Проверяются `iat`/`nbf`, если они переданы.
+Публичный RSA-ключ auth должен быть не короче 2048 бит. Gateway удаляет клиентские
+`X-User-ID`, `X-User-Email`, `X-User-Role`, `X-Real-IP` и устанавливает их из проверенной
+личности и IP клиента. Заголовок `Authorization` в secrets не передаётся.
+
+IP клиента — адрес соединения. `X-Real-IP` учитывается, только если соединение пришло
+из `TRUSTED_PROXY_CIDRS` (в общем стеке — подсеть HAProxy) и заголовок содержит ровно
+один корректный адрес. `Forwarded` / `X-Forwarded-For` не используются.
 Ошибки gateway имеют JSON-формат `{"error":"<код>","message":"<описание>"}`;
 ошибки и успешные ответы upstream передаются клиенту.
+
+| Переменная | Назначение |
+| --- | --- |
+| `TRUSTED_PROXY_CIDRS` | Прокси, которым разрешено передавать `X-Real-IP` |
+| `ACL_ALLOW_CIDRS` | Если не пусто, обрабатываются запросы только с этих адресов |
+| `ACL_DENY_CIDRS` | Запросы с этих адресов отклоняются (403 `ip_blocked`); имеет приоритет |
+| `ADMIN_ALLOW_CIDRS` | Если не пусто, `/auth/admin/*` доступен только с этих адресов |
+| `METRICS_ADDR` | Отдельный слушатель `GET /metrics`, по умолчанию `:9000` |
+
+Списки — CIDR или адреса через запятую. Метрики: `vault_gateway_http_requests_total`,
+`vault_gateway_http_request_duration_seconds`, `vault_gateway_denied_total{reason}`,
+`vault_gateway_upstream_errors_total`. Каждый запрос пишется в журнал JSON-событием
+`gateway.http.request` (метод, маршрут, статус, длительность, IP, пользователь, роль,
+причина отказа).
 
 Общий стек с реализованными auth, secrets и notification запускается из корня
 репозитория: [инструкция](../README.md). Gateway передаёт регистрацию и вход

@@ -13,6 +13,6 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/auth ./cmd/auth
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/auth /auth
 USER nonroot:nonroot
-EXPOSE 8000
+EXPOSE 8000 9000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 CMD ["/auth", "healthcheck"]
 ENTRYPOINT ["/auth"]

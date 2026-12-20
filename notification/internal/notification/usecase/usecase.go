@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,16 +27,21 @@ type RetryPolicy struct {
 var DefaultRetryPolicy = RetryPolicy{Initial: time.Second, Max: 30 * time.Second}
 
 type notificationUC struct {
-	mailer notification.Mailer
-	links  links
-	retry  RetryPolicy
-	log    *slog.Logger
-	sleep  func(ctx context.Context, d time.Duration) error
+	mailer  notification.Mailer
+	links   links
+	retry   RetryPolicy
+	log     *slog.Logger
+	metrics notification.Metrics
+	sleep   func(ctx context.Context, d time.Duration) error
 }
 
 // NewNotificationUC собирает usecase. publicBaseURL - внешний адрес gateway,
-// от него строятся ссылки в письмах (например, "https://vault.company.com")
-func NewNotificationUC(mailer notification.Mailer, publicBaseURL string, retry RetryPolicy, log *slog.Logger) notification.UseCase {
+// от него строятся ссылки в письмах (например, "https://vault.company.com").
+// metrics может быть nil: тогда результаты никуда не экспортируются
+func NewNotificationUC(mailer notification.Mailer, publicBaseURL string, retry RetryPolicy, log *slog.Logger, metrics notification.Metrics) notification.UseCase {
+	if metrics == nil {
+		metrics = noMetrics{}
+	}
 	if retry.Initial <= 0 {
 		retry.Initial = DefaultRetryPolicy.Initial
 	}
@@ -43,19 +49,30 @@ func NewNotificationUC(mailer notification.Mailer, publicBaseURL string, retry R
 		retry.Max = retry.Initial
 	}
 	return &notificationUC{
-		mailer: mailer,
-		links:  links{baseURL: strings.TrimRight(publicBaseURL, "/")},
-		retry:  retry,
-		log:    log,
-		sleep:  sleepCtx,
+		mailer:  mailer,
+		links:   links{baseURL: strings.TrimRight(publicBaseURL, "/")},
+		retry:   retry,
+		log:     log,
+		metrics: metrics,
+		sleep:   sleepCtx,
 	}
 }
 
 func (uc *notificationUC) Handle(ctx context.Context, body []byte) error {
 	e, err := models.ParseEvent(body)
 	if err != nil {
+		uc.metrics.EventProcessed(peekType(body), notification.ResultInvalid)
 		return err
 	}
+	if err := uc.handle(ctx, e); err != nil {
+		uc.metrics.EventProcessed(string(e.Type), notification.ResultFailed)
+		return err
+	}
+	uc.metrics.EventProcessed(string(e.Type), notification.ResultHandled)
+	return nil
+}
+
+func (uc *notificationUC) handle(ctx context.Context, e *models.Event) error {
 	log := uc.log.With(
 		slog.String("event_id", e.ID.String()),
 		slog.String("type", string(e.Type)),
@@ -105,11 +122,16 @@ func (uc *notificationUC) sendWithRetry(ctx context.Context, log *slog.Logger, m
 	for attempt := 1; ; attempt++ {
 		err := uc.mailer.Send(ctx, msg)
 		if err == nil {
+			uc.metrics.EmailAttempted(notification.ResultSent)
 			return nil
 		}
 		if errors.Is(err, serverErrors.ErrPermanentDelivery) {
+			uc.metrics.EmailAttempted(notification.ResultFailed)
 			return err
 		}
+		// Временная ошибка: письмо отправится повторно здесь или, если сервис
+		// останавливается, после возврата сообщения в очередь
+		uc.metrics.EmailAttempted(notification.ResultRetry)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return errors.Join(ctxErr, err)
 		}
@@ -134,3 +156,21 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	}
 }
+
+// peekType достаёт тип из некорректного события только для метки метрики.
+// Значение недоверенное; набор меток ограничивает реализация Metrics
+func peekType(body []byte) string {
+	if len(body) > models.MaxEventSize {
+		return ""
+	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(body, &head)
+	return head.Type
+}
+
+type noMetrics struct{}
+
+func (noMetrics) EventProcessed(string, string) {}
+func (noMetrics) EmailAttempted(string)         {}

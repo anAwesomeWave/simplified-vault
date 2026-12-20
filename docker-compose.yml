@@ -1,39 +1,121 @@
 name: simple-vault-stack
 
+# Путь запроса:
+#   клиент --HTTPS--> waf (nginx + ModSecurity + OWASP CRS, TLS, лимит 10 запросов/мин)
+#          --HTTP--> haproxy --roundrobin--> gateway x3 (JWT, RBAC, ACL по IP)
+#          gateway --> haproxy --> auth x2 (leastconn) / secrets x2 (roundrobin)
+# Мониторинг: Prometheus + Grafana, журналы: Filebeat -> Logstash -> Elasticsearch -> Kibana,
+# уведомления по журналам: ElastAlert2 -> Mailpit. Сети и их участники — внизу файла.
+
+x-app-hardening: &app-hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 25s
+  restart: unless-stopped
+
 services:
-  gateway:
-    build: ./gateway
+  # ------------------------------------------------------------------ граница
+  waf:
+    image: owasp/modsecurity-crs:4.25.2-nginx-alpine-lts
     environment:
-      HTTP_ADDR: ":8000"
-      AUTH_URL: http://auth:8000
-      SECRETS_URL: http://secrets:8000
-      JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
-      LOGIN_REQUESTS_PER_MINUTE: "${LOGIN_REQUESTS_PER_MINUTE:-5}"
-    secrets: [jwt_public_key]
+      HTTPS_PORT: "${HTTPS_PORT:-443}"
+      MODSEC_RULE_ENGINE: "On"
+      BLOCKING_PARANOIA: "1"
+      ANOMALY_INBOUND: "5"
+      ANOMALY_OUTBOUND: "4"
+      # Тела ответов не проверяются: в них тексты секретов (ложные срабатывания
+      # правил утечки данных CRS 95x).
+      MODSEC_RESP_BODY_ACCESS: "Off"
+      MODSEC_AUDIT_ENGINE: RelevantOnly
+      MODSEC_AUDIT_LOG: /dev/stdout
+      MODSEC_AUDIT_LOG_FORMAT: JSON
+      MODSEC_AUDIT_LOG_TYPE: Serial
+      BACKEND: http://haproxy:8080
+    volumes:
+      - ./deploy/waf/nginx.conf.template:/etc/nginx/templates/nginx.conf.template:ro
+      - ./deploy/waf/conf:/etc/nginx/vault:ro
+      - ./.secrets/tls/server:/etc/nginx/tls:ro
+      - ./.secrets/tls/public:/etc/nginx/pki:ro
     ports:
-      - "${HTTP_PORT:-80}:8000"
-    networks: [edge, gw-auth, gw-secrets]
+      - "${HTTP_PORT:-80}:8080"
+      - "${HTTPS_PORT:-443}:8443"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${KIBANA_PORT:-5601}:5601"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+      - "127.0.0.1:${HAPROXY_STATS_PORT:-8404}:8404"
+    networks: [edge, waf-lb, loadtest, mon-waf, ui-mail, ui-grafana, ui-kibana, ui-prometheus]
+    depends_on:
+      haproxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  haproxy:
+    image: haproxy:3.0-alpine
+    volumes:
+      - ./deploy/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    tmpfs: [/tmp]
+    networks: [waf-lb, lb-gw, lb-auth, lb-secrets, mon-lb]
     depends_on:
       auth:
         condition: service_healthy
       secrets:
         condition: service_healthy
     healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8404/stats || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  # ------------------------------------------------------------- приложение
+  gateway:
+    <<: *app-hardening
+    build: ./gateway
+    deploy:
+      replicas: 3
+    environment:
+      HTTP_ADDR: ":8000"
+      METRICS_ADDR: ":9000"
+      # auth и secrets — через внутренние фронтенды HAProxy (балансировка реплик).
+      AUTH_URL: http://haproxy:8081
+      SECRETS_URL: http://haproxy:8082
+      JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
+      LOGIN_REQUESTS_PER_MINUTE: "${LOGIN_REQUESTS_PER_MINUTE:-5}"
+      # X-Real-IP принимается только от HAProxy (сеть lb-gw).
+      TRUSTED_PROXY_CIDRS: 10.77.2.0/24
+      ACL_ALLOW_CIDRS: "${ACL_ALLOW_CIDRS:-}"
+      ACL_DENY_CIDRS: "${ACL_DENY_CIDRS:-10.77.0.250/32}"
+      ADMIN_ALLOW_CIDRS: "${ADMIN_ALLOW_CIDRS:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7}"
+    secrets: [jwt_public_key]
+    networks: [lb-gw, mon-gateway]
+    healthcheck:
       test: ["CMD", "/gateway", "healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    stop_grace_period: 25s
-    restart: unless-stopped
 
   auth:
+    <<: *app-hardening
     build: ./auth
+    deploy:
+      replicas: 2
     environment:
       HTTP_ADDR: ":8000"
+      METRICS_ADDR: ":9000"
       DB_HOST: postgres-auth
       DB_PORT: "5432"
       DB_USER: auth
@@ -41,8 +123,10 @@ services:
       DB_SSLMODE: disable
       DB_PASSWORD_FILE: /run/secrets/postgres_auth_password
       JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
-    secrets: [jwt_private_key, postgres_auth_password]
-    networks: [gw-auth, auth-data]
+      BOOTSTRAP_ADMIN_EMAIL: "${ADMIN_EMAIL:-admin@vault.local}"
+      BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+    secrets: [jwt_private_key, postgres_auth_password, admin_password]
+    networks: [lb-auth, auth-data, mon-auth]
     depends_on:
       postgres-auth:
         condition: service_healthy
@@ -52,17 +136,16 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    stop_grace_period: 25s
-    restart: unless-stopped
 
   secrets:
+    <<: *app-hardening
     build: ./secrets
+    deploy:
+      replicas: 2
     environment:
       HTTP_ADDR: ":8000"
-      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost}"
+      METRICS_ADDR: ":9000"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-https://localhost}"
       # Оба узла кластера: драйвер выбирает тот, что принимает запись.
       POSTGRES_HOST: postgres-secrets,postgres-secrets-replica
       POSTGRES_PORT: "5432"
@@ -78,7 +161,7 @@ services:
       RABBITMQ_PASSWORD_FILE: /run/secrets/rabbitmq_password
       MASTER_KEY_FILE: /run/secrets/master_key
     secrets: [postgres_secrets_password, rabbitmq_password, master_key]
-    networks: [gw-secrets, secrets-db, secrets-cache, events-publish]
+    networks: [lb-secrets, secrets-db, secrets-cache, events-publish, mon-secrets]
     depends_on:
       postgres-secrets:
         condition: service_healthy
@@ -98,16 +181,13 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    stop_grace_period: 25s
-    restart: unless-stopped
 
   notification:
+    <<: *app-hardening
     build: ./notification
     environment:
       HEALTH_ADDR: "127.0.0.1:8000"
+      METRICS_ADDR: ":9000"
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: "5672"
       RABBITMQ_USER: secrets
@@ -118,9 +198,9 @@ services:
       SMTP_STARTTLS: "false"
       SMTP_TIMEOUT: 10s
       DRAIN_TIMEOUT: 10s
-      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-https://localhost}"
     secrets: [rabbitmq_password]
-    networks: [events-consume, mail]
+    networks: [events-consume, mail, mon-notification]
     depends_on:
       rabbitmq-1:
         condition: service_healthy
@@ -136,12 +216,8 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    stop_grace_period: 25s
-    restart: unless-stopped
 
+  # ------------------------------------------------------- данные и очереди
   postgres-auth:
     image: postgres:17-alpine
     environment:
@@ -210,7 +286,7 @@ services:
 
   # Кластер RabbitMQ из трёх узлов (2N+1): quorum-очереди работают, пока жива
   # любая пара. Клиенты подключаются по общему имени `rabbitmq`: Docker DNS
-  # отдаёт адреса только запущенных узлов.
+  # отдаёт адреса только запущенных узлов. Метрики — плагин rabbitmq_prometheus (:15692).
   rabbitmq-1: &rabbitmq
     image: rabbitmq:4.1-alpine
     hostname: rabbitmq-1
@@ -226,6 +302,7 @@ services:
         aliases: [rabbitmq]
       events-consume:
         aliases: [rabbitmq]
+      mon-mq: {}
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -248,11 +325,10 @@ services:
       - rabbitmq-3-data:/var/lib/rabbitmq
       - ./deploy/rabbitmq/cluster-entrypoint.sh:/usr/local/bin/cluster-entrypoint.sh:ro
 
+  # Интерфейс Mailpit — https://127.0.0.1:8025 через WAF.
   mailpit:
     image: axllent/mailpit:v1.33
-    ports:
-      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
-    networks: [mail, mail-ui]
+    networks: [mail, ui-mail]
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
@@ -260,12 +336,271 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # ------------------------------------------- технический мониторинг
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      # Приём метрик k6 (нагрузочное тестирование) по remote write.
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    # Prometheus подключён к каждому сегменту с целями (mon-*), но сами сервисы
+    # через него друг друга не видят.
+    networks: [monitoring, mon-gateway, mon-auth, mon-secrets, mon-notification, mon-lb, mon-mq, ui-prometheus, loadtest]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.0.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SERVER_ROOT_URL: "https://localhost:${GRAFANA_PORT:-3000}/"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_LOG_MODE: console
+    secrets: [grafana_admin_password]
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks: [monitoring, ui-grafana]
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    command: [--path.rootfs=/host]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    networks: [monitoring]
+    restart: unless-stopped
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:1.4.1
+    command: [--nginx.scrape-uri=http://waf:8081/stub_status]
+    networks: [monitoring, mon-waf]
+    depends_on: [waf]
+    restart: unless-stopped
+
+  postgres-exporter-auth:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_URI: postgres-auth:5432/auth_db?sslmode=disable
+      DATA_SOURCE_USER: auth
+      DATA_SOURCE_PASS_FILE: /run/secrets/postgres_auth_password
+    secrets: [postgres_auth_password]
+    networks: [monitoring, auth-data]
+    depends_on: [postgres-auth]
+    restart: unless-stopped
+
+  postgres-exporter-secrets: &postgres-exporter-secrets
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_URI: postgres-secrets:5432/secrets_db?sslmode=disable
+      DATA_SOURCE_USER: secrets
+      DATA_SOURCE_PASS_FILE: /run/secrets/postgres_secrets_password
+    secrets: [postgres_secrets_password]
+    networks: [monitoring, secrets-db]
+    depends_on: [postgres-secrets]
+    restart: unless-stopped
+
+  postgres-exporter-secrets-replica:
+    <<: *postgres-exporter-secrets
+    environment:
+      DATA_SOURCE_URI: postgres-secrets-replica:5432/secrets_db?sslmode=disable
+      DATA_SOURCE_USER: secrets
+      DATA_SOURCE_PASS_FILE: /run/secrets/postgres_secrets_password
+    depends_on: [postgres-secrets-replica]
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.67.0
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    networks: [monitoring, secrets-cache]
+    depends_on: [redis]
+    restart: unless-stopped
+
+  elasticsearch-exporter:
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.9.0
+    command: [--es.uri=http://elasticsearch:9200]
+    networks: [monitoring, logging]
+    depends_on: [elasticsearch]
+    restart: unless-stopped
+
+  # --------------------------------------- мониторинг ИБ (ELK + ElastAlert2)
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
+    environment:
+      discovery.type: single-node
+      cluster.name: simple-vault-logs
+      # Сеть logging внутренняя, наружу Elasticsearch не опубликован; Kibana
+      # доступна только на 127.0.0.1 через WAF по TLS.
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    networks: [logging]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.17.4
+    environment:
+      LS_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - ./deploy/elk/logstash/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./deploy/elk/logstash/pipeline:/usr/share/logstash/pipeline:ro
+    networks: [logging]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9600/ >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.4
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      SERVER_PUBLICBASEURL: "https://localhost:${KIBANA_PORT:-5601}"
+      TELEMETRY_OPTIN: "false"
+    networks: [logging, ui-kibana]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:5601/api/status | grep -q '\"level\":\"available\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+    restart: unless-stopped
+
+  # Сборщик журналов: читает файлы журналов Docker на хосте (нужны root и сокет
+  # Docker только на чтение — для имён сервисов).
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.17.4
+    user: root
+    command: [filebeat, -e, --strict.perms=false]
+    volumes:
+      - ./deploy/elk/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeat-data:/usr/share/filebeat/data
+    networks: [logging]
+    depends_on:
+      logstash:
+        condition: service_healthy
+    restart: unless-stopped
+
+  elastalert:
+    image: jertel/elastalert2:2.20.0
+    command: [--verbose]
+    volumes:
+      - ./deploy/elk/elastalert/config.yaml:/opt/elastalert/config.yaml:ro
+      - ./deploy/elk/elastalert/rules:/opt/elastalert/rules:ro
+    networks: [logging, mail]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ------------------------------------------- инструменты (не запускаются make up)
+  # Нагрузочное тестирование: make loadtest. Сеть loadtest исключена из лимита WAF.
+  k6:
+    image: grafana/k6:1.0.0
+    profiles: [tools]
+    environment:
+      BASE_URL: https://waf:8443
+      SSL_CERT_FILE: /ca.crt
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_PROMETHEUS_RW_TREND_STATS: "p(95),p(99),avg,max"
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./.secrets/tls/public/ca.crt:/ca.crt:ro
+    networks: [loadtest]
+
+  # Smoke-тест и проверки RBAC/WAF (Python без зависимостей) из сети loadtest.
+  tools:
+    image: python:3.13-alpine
+    profiles: [tools]
+    working_dir: /work
+    environment:
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-https://localhost}"
+      SMOKE_BASE_URL: https://waf:8443
+      SMOKE_MAILPIT_URL: https://waf:8025
+      CHECK_BASE_URL: https://waf:8443
+      TLS_CA_FILE: /ca.crt
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./scripts:/work/scripts:ro
+      - ./.secrets/tls/public/ca.crt:/ca.crt:ro
+    networks: [loadtest]
+
+  # Клиент с фиксированным адресом 10.77.0.250 из ACL_DENY_CIDRS: make acl-check.
+  acl-probe:
+    image: curlimages/curl:8.11.1
+    profiles: [tools]
+    volumes:
+      - ./.secrets/tls/public/ca.crt:/ca.crt:ro
+    networks:
+      edge:
+        ipv4_address: 10.77.0.250
+
 networks:
-  edge: {}
-  mail-ui: {}
-  gw-auth:
+  # Подсети 10.77.0-9.x фиксированы там, где на них опираются ACL:
+  # HAProxy принимает трафик приложения только из waf-lb, gateway доверяет
+  # X-Real-IP только из lb-gw, WAF не ограничивает частоту для loadtest.
+  edge:
+    ipam: {config: [{subnet: 10.77.0.0/24}]}
+  waf-lb:
     internal: true
-  gw-secrets:
+    ipam: {config: [{subnet: 10.77.1.0/24}]}
+  lb-gw:
+    internal: true
+    ipam: {config: [{subnet: 10.77.2.0/24}]}
+  loadtest:
+    internal: true
+    ipam: {config: [{subnet: 10.77.3.0/24}]}
+  lb-auth:
+    internal: true
+  lb-secrets:
     internal: true
   auth-data:
     internal: true
@@ -279,6 +614,33 @@ networks:
     internal: true
   mail:
     internal: true
+  ui-mail:
+    internal: true
+  ui-grafana:
+    internal: true
+  ui-kibana:
+    internal: true
+  ui-prometheus:
+    internal: true
+  monitoring:
+    internal: true
+  mon-waf:
+    internal: true
+    ipam: {config: [{subnet: 10.77.9.0/24}]}
+  mon-lb:
+    internal: true
+  mon-gateway:
+    internal: true
+  mon-auth:
+    internal: true
+  mon-secrets:
+    internal: true
+  mon-notification:
+    internal: true
+  mon-mq:
+    internal: true
+  logging:
+    internal: true
 
 volumes:
   auth-data: {}
@@ -287,6 +649,10 @@ volumes:
   rabbitmq-1-data: {}
   rabbitmq-2-data: {}
   rabbitmq-3-data: {}
+  prometheus-data: {}
+  grafana-data: {}
+  es-data: {}
+  filebeat-data: {}
 
 secrets:
   jwt_private_key:
@@ -303,3 +669,7 @@ secrets:
     file: ./.secrets/rabbitmq_password
   rabbitmq_erlang_cookie:
     file: ./.secrets/rabbitmq_erlang_cookie
+  admin_password:
+    file: ./.secrets/admin_password
+  grafana_admin_password:
+    file: ./.secrets/grafana_admin_password

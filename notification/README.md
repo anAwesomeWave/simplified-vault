@@ -5,7 +5,8 @@ Mailpit). Реализует ФТ-13 и ФТ-17 и раздел «События
 `Сервис_передачи_секретов_продуктовое_описание_и_архитектура.pdf`.
 
 Сервис ни к кому не обращается по HTTP и не видит ни одной базы: всё нужное для письма
-(адреса, название секрета, IP) secrets кладёт в событие сам. Входящих соединений нет.
+(адреса, название секрета, IP) secrets кладёт в событие сам. Единственное входящее
+соединение — Prometheus забирает `/metrics` (см. «Метрики»).
 
 ## События
 
@@ -72,6 +73,24 @@ secrets публикует события в topic exchange `app.events`, клю
 - Пароль RabbitMQ читается только из файла (`/run/secrets/rabbitmq_password`).
 - Контейнер: distroless, non-root, `read_only`, `cap_drop: ALL`, `no-new-privileges`.
   `/healthz` слушает только `127.0.0.1:8000` внутри контейнера, для `HEALTHCHECK`.
+- `/metrics` — отдельный листенер (`METRICS_ADDR`, по умолчанию `:9000`), только `GET /metrics`.
+  Публиковать порт не нужно: Prometheus читает его по внутренней сети. В метках нет адресов,
+  названий и `event_id`, тип события из сообщения сводится к известному набору или `unknown`.
+
+## Метрики
+
+Prometheus-формат, собственный реестр: метрики сервиса, Go runtime (`go_*`) и процесса
+(`process_*`). Все ряды с метками создаются заранее с нулём.
+
+| Метрика | Тип | Метки | Смысл |
+|---|---|---|---|
+| `vault_notification_events_total` | counter | `type`, `result` | Обработанные события. `type` — тип из таблицы выше или `unknown`; `result`: `handled` — письма отправлены (ack), `invalid` — некорректное событие (DLQ), `failed` — SMTP окончательно отверг письмо (DLQ) или обработка прервана остановкой (requeue) |
+| `vault_notification_emails_total` | counter | `result` | Попытки отправки письма: `sent` — принято SMTP, `retry` — временная ошибка, будет повтор, `failed` — ответ 5xx, повтора не будет |
+| `vault_notification_consumer_ready` | gauge | — | `1`, пока consumer подключён к RabbitMQ и читает очередь; то же, что `/healthz` |
+
+Примеры запросов: доля писем с повтором — `rate(vault_notification_emails_total{result="retry"}[5m])`,
+битые события — `increase(vault_notification_events_total{result="invalid"}[1h]) > 0`,
+потеря брокера — `vault_notification_consumer_ready == 0`.
 
 ## Архитектура
 
@@ -85,13 +104,15 @@ internal/
     delivery.go                    Consumer: Run, Ready
     usecase.go                     UseCase: Handle(body)
     mailer.go                      Mailer: Send(message)
+    metrics.go                     Metrics: EventProcessed, EmailAttempted
     delivery/amqp/                 consumer: prefetch, воркеры, ack/nack, реконнект, drain
     usecase/                       разбор события → письма, повтор при временных ошибках, тексты писем
     mailer/smtp/                   SMTP-клиент: таймауты, STARTTLS, MIME, 4xx/5xx
   broker/rabbitmq/               подключение и топология (exchange, очередь, DLX, привязки)
   models/                        Event (разбор и проверка), Email, Message
   server_errors/                 ошибки и IsPermanent
-  server/                        сборка: mailer → usecase → consumer, /healthz
+  metrics/                       Prometheus: счётчики событий и писем, готовность consumer
+  server/                        сборка: mailer → usecase → consumer, /healthz, /metrics
   config/                        env и файлы секретов
 ```
 
@@ -111,6 +132,7 @@ app.events (topic) ──[secret.created, access.requested, access.decided,
 |---|---|
 | `LOG_LEVEL` | `info` |
 | `HEALTH_ADDR` | `127.0.0.1:8000` |
+| `METRICS_ADDR` | `:9000` — адрес `/metrics` для Prometheus; пустое значение отключает метрики |
 | `RABBITMQ_HOST` / `RABBITMQ_PORT` | `rabbitmq` / `5672` |
 | `RABBITMQ_USER` / `RABBITMQ_VHOST` | `vault` / `/` |
 | `RABBITMQ_PASSWORD_FILE` | `/run/secrets/rabbitmq_password` |

@@ -1,0 +1,25 @@
+# АЛЕРТ (сбой): HAProxy вывел сервер из балансировки (health check не проходит)
+# или в backend не осталось живых серверов.
+# Проверка: docker compose stop <реплика secrets> — письмо придёт через ~30 с.
+name: "ALERT: сбой — реплика выведена из балансировки"
+type: any
+index: vault-logs-*
+filter:
+  - query:
+      query_string:
+        query: 'service.keyword:"haproxy" AND tags:backend_down'
+realert:
+  minutes: 1
+alert:
+  - email
+email:
+  - soc@vault.local
+from_addr: elastalert@vault.local
+smtp_host: mailpit
+smtp_port: 1025
+alert_subject: "[ALERT] simple-vault: HAProxy вывел сервер из балансировки"
+alert_text: |
+  Сообщение HAProxy: {}
+  Остальные реплики продолжают обслуживать запросы; проверьте контейнер.
+alert_text_args:
+  - message

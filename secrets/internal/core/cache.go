@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 )
 
 type cachedSecret struct {
@@ -23,6 +25,12 @@ func (s *Service) invalidate(ctx context.Context, id string) {
 	_ = s.cache.Del(cacheCtx, "secret:"+id).Err()
 }
 
+func (s *Service) observe(result string) {
+	if s.observer != nil {
+		s.observer.CacheLookup(result)
+	}
+}
+
 func (s *Service) readText(ctx context.Context, tx pgx.Tx, item *secret) (string, error) {
 	if s.cache != nil {
 		cacheCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
@@ -32,10 +40,17 @@ func (s *Service) readText(ctx context.Context, tx pgx.Tx, item *secret) (string
 			var cached cachedSecret
 			if json.Unmarshal(data, &cached) == nil {
 				if text, err := s.cipher.Decrypt(item.ID, cached.Ciphertext, cached.Nonce); err == nil {
+					s.observe("hit")
 					return text, nil
 				}
 			}
+			// A corrupt or undecryptable entry is replaced from PostgreSQL.
+			s.observe("error")
 			s.invalidate(ctx, item.ID)
+		} else if errors.Is(err, redis.Nil) {
+			s.observe("miss")
+		} else {
+			s.observe("error")
 		}
 	}
 	var cached cachedSecret

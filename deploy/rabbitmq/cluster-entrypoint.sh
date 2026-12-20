@@ -21,6 +21,8 @@ done
   done
   # При сетевом разделении меньшинство останавливается: двух «лидеров» не будет.
   echo 'cluster_partition_handling = pause_minority'
+  # Метрики Prometheus (:15692) с разбивкой по очередям: их немного.
+  echo 'prometheus.return_per_object_metrics = true'
 } > /etc/rabbitmq/secrets.conf
 chown rabbitmq:rabbitmq /etc/rabbitmq/secrets.conf
 
@@ -29,6 +31,9 @@ printf '%s' "$cookie" > /var/lib/rabbitmq/.erlang.cookie
 chmod 600 /var/lib/rabbitmq/.erlang.cookie
 chown rabbitmq:rabbitmq /var/lib/rabbitmq/.erlang.cookie
 unset password cookie
+
+# Плагин метрик входит в поставку RabbitMQ; включение идемпотентно.
+rabbitmq-plugins enable --offline rabbitmq_prometheus >/dev/null
 
 export RABBITMQ_CONFIG_FILE=/etc/rabbitmq/secrets.conf
 exec docker-entrypoint.sh rabbitmq-server

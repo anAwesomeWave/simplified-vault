@@ -1,0 +1,32 @@
+# ПРЕДУПРЕЖДЕНИЕ (нештатная ситуация): WAF массово блокирует запросы одного адреса
+# (сканирование, инъекции, превышение лимита). Не меньше 10 блокировок за 5 минут.
+# Проверка: make waf-check.
+name: "WARNING: WAF блокирует запросы с одного IP"
+type: frequency
+index: vault-logs-*
+num_events: 10
+timeframe:
+  minutes: 5
+query_key: client_ip
+filter:
+  - query:
+      query_string:
+        query: 'service.keyword:"waf" AND tags:waf_block'
+realert:
+  minutes: 10
+alert:
+  - email
+email:
+  - soc@vault.local
+from_addr: elastalert@vault.local
+smtp_host: mailpit
+smtp_port: 1025
+alert_subject: "[WARNING] simple-vault: WAF блокирует запросы с адреса {}"
+alert_subject_args:
+  - client_ip
+alert_text: |
+  WAF заблокировал не меньше 10 запросов с адреса {} за 5 минут.
+  Подробности — в Kibana: service:waf AND client_ip:"{}".
+alert_text_args:
+  - client_ip
+  - client_ip

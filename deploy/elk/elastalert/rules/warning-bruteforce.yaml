@@ -1,0 +1,34 @@
+# ПРЕДУПРЕЖДЕНИЕ (нештатная ситуация): подбор пароля.
+# Не меньше 5 неудачных входов с одного IP за 5 минут (событие auth.login.failed
+# из журнала безопасности auth). Обычный пользователь ошибается 1-2 раза.
+# Проверка: make demo-bruteforce.
+name: "WARNING: подбор пароля с одного IP"
+type: frequency
+index: vault-logs-*
+num_events: 5
+timeframe:
+  minutes: 5
+query_key: client_ip
+filter:
+  - query:
+      query_string:
+        query: 'event_name.keyword:"auth.login.failed"'
+realert:
+  minutes: 10
+alert:
+  - email
+email:
+  - soc@vault.local
+from_addr: elastalert@vault.local
+smtp_host: mailpit
+smtp_port: 1025
+alert_subject: "[WARNING] simple-vault: подбор пароля с адреса {}"
+alert_subject_args:
+  - client_ip
+alert_text: |
+  С адреса {} за 5 минут не меньше 5 неудачных попыток входа (последний email: {}).
+  Если это не сотрудник, добавьте адрес в ACL_DENY_CIDRS (.env) и выполните
+  `docker compose up -d gateway`.
+alert_text_args:
+  - client_ip
+  - app.email

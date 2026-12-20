@@ -1,0 +1,55 @@
+# Правила технического мониторинга. Сработавшие правила видны в Prometheus
+# (вкладка Alerts) и на дашборде «simple-vault — приложение». Уведомления о
+# сбоях и нештатных ситуациях по журналам отправляет ElastAlert (deploy/elk).
+groups:
+  - name: simple-vault
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Цель {{ $labels.job }} ({{ $labels.instance }}) недоступна для Prometheus"
+
+      - alert: BackendWithoutServers
+        expr: haproxy_backend_active_servers == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "В backend {{ $labels.proxy }} HAProxy не осталось живых серверов"
+
+      - alert: BackendDegraded
+        expr: haproxy_backend_active_servers > 0 and haproxy_backend_active_servers < 2
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "В backend {{ $labels.proxy }} работает одна реплика: отказоустойчивости нет"
+
+      - alert: GatewayHighErrorRate
+        expr: |
+          sum(rate(vault_gateway_http_requests_total{code=~"5.."}[5m]))
+            / clamp_min(sum(rate(vault_gateway_http_requests_total[5m])), 1e-9) > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Больше 5% ответов gateway — ошибки 5xx"
+
+      - alert: LoginFailuresSpike
+        expr: sum(increase(vault_auth_logins_total{result="invalid_credentials"}[5m])) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: "Много неудачных входов за 5 минут — возможен перебор паролей"
+
+      - alert: OutboxBacklog
+        expr: max(vault_secrets_outbox_pending) > 100
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "События не уходят из outbox secrets (RabbitMQ недоступен?)"
+
+      - alert: PostgresReplicaLag
+        expr: pg_replication_lag_seconds > 30
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Реплика {{ $labels.node }} отстаёт больше чем на 30 с"

@@ -1,0 +1,54 @@
+# Локальный удостоверяющий центр simple-vault (используется scripts/tls.sh).
+# Каталог УЦ и значения расширений передаются через окружение:
+#   TLS_CA_DIR  — .secrets/tls/ca
+#   TLS_SAN     — subjectAltName сертификата сервера
+#   TLS_CRL_URL — точка распространения CRL
+
+[ ca ]
+default_ca = vault_ca
+
+[ vault_ca ]
+dir              = $ENV::TLS_CA_DIR
+database         = $dir/index.txt
+new_certs_dir    = $dir/newcerts
+certificate      = $dir/ca.crt
+private_key      = $dir/ca.key
+serial           = $dir/serial
+crlnumber        = $dir/crlnumber
+default_md       = sha256
+# 397 дней — максимальный срок, который принимают браузеры.
+default_days     = 397
+# CRL действует 30 дней: make tls-crl (или любой отзыв) выпускает новый.
+default_crl_days = 30
+policy           = policy_server
+unique_subject   = no
+copy_extensions  = none
+crl_extensions   = crl_ext
+
+[ policy_server ]
+commonName = supplied
+
+[ req ]
+distinguished_name = req_dn
+prompt             = no
+
+[ req_dn ]
+CN = simple-vault
+
+[ ca_ext ]
+basicConstraints       = critical, CA:TRUE, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+
+[ server_ext ]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid,issuer
+subjectAltName         = $ENV::TLS_SAN
+crlDistributionPoints  = URI:$ENV::TLS_CRL_URL
+
+[ crl_ext ]
+authorityKeyIdentifier = keyid:always

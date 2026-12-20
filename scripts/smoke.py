@@ -30,9 +30,13 @@ def settings():
 class Smoke:
     def __init__(self):
         env = settings()
-        self.base = (os.getenv("SMOKE_BASE_URL") or os.getenv("PUBLIC_BASE_URL") or env.get("PUBLIC_BASE_URL", "http://localhost")).rstrip("/")
-        self.mailpit = os.getenv("SMOKE_MAILPIT_URL", "http://127.0.0.1:" + os.getenv("MAILPIT_PORT", env.get("MAILPIT_PORT", "8025"))).rstrip("/")
-        self.tls = ssl.create_default_context(cafile=str(ROOT / ".secrets/tls_certificate.pem")) if urllib.parse.urlsplit(self.base).scheme == "https" else None
+        # Ссылки в секретах и письмах строятся от публичного адреса. Сам smoke может
+        # ходить в WAF по другому имени (make smoke запускает его в сети нагрузочного
+        # стенда, на которую не действует лимит WAF 10 запросов в минуту).
+        self.public = (os.getenv("PUBLIC_BASE_URL") or env.get("PUBLIC_BASE_URL", "https://localhost")).rstrip("/")
+        self.base = (os.getenv("SMOKE_BASE_URL") or self.public).rstrip("/")
+        self.mailpit = os.getenv("SMOKE_MAILPIT_URL", "https://127.0.0.1:" + os.getenv("MAILPIT_PORT", env.get("MAILPIT_PORT", "8025"))).rstrip("/")
+        self.tls = ssl.create_default_context(cafile=os.getenv("TLS_CA_FILE", str(ROOT / ".secrets/tls/public/ca.crt")))
         self.deadline = time.monotonic() + 85  # Reserve five seconds for API cleanup.
         self.cleanup_deadline = self.deadline + 5
         self.suffix = uuid.uuid4().hex
@@ -82,7 +86,7 @@ class Smoke:
                 assert self.plaintext not in json.dumps(message, ensure_ascii=False), "Plaintext leaked into mail body"
                 assert message.get("Text"), "Notification has an empty text body"
                 if not summary["Subject"].endswith("закрыт"):
-                    assert self.base + self.path in message["Text"], "Email link does not point to the public gateway"
+                    assert self.public + self.path in message["Text"], "Email link does not point to the public gateway"
                 for recipient in recipients:
                     counts[recipient, summary["Subject"]] += 1
             if len(page) < 200:
@@ -121,7 +125,7 @@ class Smoke:
         self.created.add(sid)
         path = "/secrets/" + sid
         self.path = path
-        assert secret["link"] == self.base + path, "Created link does not point to the public gateway"
+        assert secret["link"] == self.public + path, "Created link does not point to the public gateway"
         assert self.request("GET", path, token=owner)["text"] == self.plaintext
         with ThreadPoolExecutor(max_workers=8) as pool:
             attempts = list(pool.map(lambda _: self.request("GET", path, 202, reader), range(8)))

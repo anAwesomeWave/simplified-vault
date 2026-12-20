@@ -12,7 +12,30 @@ import (
 
 var ErrUnauthorized = errors.New("unauthorized")
 
-type User struct{ ID, Email string }
+// Permissions understood by the gateway. Roles and their permissions are
+// defined by auth and travel in the signed token.
+const (
+	PermSecretsCreate = "secrets:create"
+	PermSecretsRead   = "secrets:read"
+	PermSecretsManage = "secrets:manage"
+	PermUsersRead     = "users:read"
+	PermUsersManage   = "users:manage"
+)
+
+type User struct {
+	ID, Email, Role string
+	Permissions     []string
+}
+
+// Can reports whether the token grants the permission.
+func (u User) Can(permission string) bool {
+	for _, granted := range u.Permissions {
+		if granted == permission {
+			return true
+		}
+	}
+	return false
+}
 
 type Verifier struct {
 	key    *rsa.PublicKey
@@ -20,8 +43,10 @@ type Verifier struct {
 }
 
 type claims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
+	UserID      string   `json:"user_id"`
+	Email       string   `json:"email"`
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions"`
 	jwt.RegisteredClaims
 }
 
@@ -57,5 +82,9 @@ func (v *Verifier) Verify(header string) (User, error) {
 	if idErr != nil || id == uuid.Nil || emailErr != nil || email.Address != payload.Email || len(payload.Email) > 320 {
 		return User{}, ErrUnauthorized
 	}
-	return User{ID: id.String(), Email: email.Address}, nil
+	// Tokens issued before RBAC carry no role: the user has to sign in again.
+	if payload.Role == "" || len(payload.Role) > 64 || len(payload.Permissions) > 32 {
+		return User{}, ErrUnauthorized
+	}
+	return User{ID: id.String(), Email: email.Address, Role: payload.Role, Permissions: payload.Permissions}, nil
 }

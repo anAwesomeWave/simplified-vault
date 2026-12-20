@@ -5,6 +5,7 @@
 #   jwt_private_key.pem      -> Docker secret jwt_private_key (auth)
 #   jwt_public_key.pem       -> Docker secret jwt_public_key  (gateway)
 #   postgres_auth_password   -> Docker secret postgres_auth_password
+#   admin_password           -> Docker secret admin_password (первый администратор)
 set -euo pipefail
 
 dir="${1:-$(dirname "$0")/../.secrets}"
@@ -23,6 +24,10 @@ fi
 if [[ ! -f "$dir/postgres_auth_password" ]]; then
   openssl rand -base64 48 | tr -d '\n/+=' | head -c 40 > "$dir/postgres_auth_password"
   echo "generated postgres_auth_password"
+fi
+if [[ ! -f "$dir/admin_password" ]]; then
+  openssl rand -base64 48 | tr -d '\n/+=' | head -c 24 > "$dir/admin_password"
+  echo "generated admin_password"
 fi
 
 # docker compose монтирует файловые секреты с правами хоста; контейнер auth

@@ -25,6 +25,16 @@ type stubUC struct {
 	token     *models.AccessToken
 	err       error
 	healthErr error
+
+	// RBAC: токен -> пользователь; authErr - ошибка Authenticate для неизвестного токена
+	actors    map[string]*models.User
+	authErr   error
+	list      []*models.User
+	updated   *models.User
+	gotCreate models.CreateUserRequest
+	gotUpdate models.UpdateUserRequest
+	gotID     uuid.UUID
+	gotActor  *models.User
 }
 
 func (s *stubUC) Register(_ context.Context, r models.Credentials) (uuid.UUID, error) {
@@ -39,10 +49,43 @@ func (s *stubUC) Login(_ context.Context, r models.Credentials) (*models.AccessT
 
 func (s *stubUC) CheckHealth(context.Context) error { return s.healthErr }
 
+func (s *stubUC) Authenticate(_ context.Context, token string) (*models.User, error) {
+	u, ok := s.actors[token]
+	if !ok {
+		if s.authErr != nil {
+			return nil, s.authErr
+		}
+		return nil, serverErrors.ErrUnauthorized
+	}
+	if u.Disabled {
+		return u, serverErrors.ErrAccountDisabled
+	}
+	return u, nil
+}
+
+func (s *stubUC) ListUsers(_ context.Context, actor *models.User) ([]*models.User, error) {
+	s.gotActor = actor
+	return s.list, s.err
+}
+
+func (s *stubUC) CreateUser(_ context.Context, actor *models.User, r models.CreateUserRequest) (uuid.UUID, error) {
+	s.gotActor, s.gotCreate = actor, r
+	return s.userID, s.err
+}
+
+func (s *stubUC) UpdateUser(_ context.Context, actor *models.User, id uuid.UUID, r models.UpdateUserRequest) (*models.User, error) {
+	s.gotActor, s.gotID, s.gotUpdate = actor, id, r
+	return s.updated, s.err
+}
+
+func (s *stubUC) EnsureAdmin(context.Context, string, func() (string, error)) (bool, error) {
+	return false, nil
+}
+
 func newServer(t *testing.T, uc *stubUC) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(NewRouter(NewHandler(uc, log), log))
+	srv := httptest.NewServer(NewRouter(NewHandler(uc, log, nil), log, nil))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -108,6 +151,7 @@ func TestErrorMapping(t *testing.T) {
 		{"/auth/register", serverErrors.ErrEmailTaken, 409, "email_taken"},
 		{"/auth/register", errors.New("pq: connection refused"), 500, "internal_error"},
 		{"/auth/login", serverErrors.ErrInvalidCredentials, 401, "invalid_credentials"},
+		{"/auth/login", serverErrors.ErrAccountDisabled, 403, "account_disabled"},
 		{"/auth/login", errors.New("pq: connection refused"), 500, "internal_error"},
 	}
 	for _, tc := range cases {

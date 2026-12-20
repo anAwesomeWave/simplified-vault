@@ -69,7 +69,7 @@ func TestVerifySignedTokens(t *testing.T) {
 	id := uuid.NewString()
 	now := time.Now()
 	base := func() jwt.MapClaims {
-		return jwt.MapClaims{"user_id": strings.ToUpper(id), "email": "user@example.com", "iss": "auth", "aud": []string{"secrets"}, "exp": now.Add(15 * time.Minute).Unix(), "iat": now.Add(-time.Minute).Unix(), "nbf": now.Add(-time.Minute).Unix()}
+		return jwt.MapClaims{"user_id": strings.ToUpper(id), "email": "user@example.com", "iss": "auth", "aud": []string{"secrets"}, "exp": now.Add(15 * time.Minute).Unix(), "iat": now.Add(-time.Minute).Unix(), "nbf": now.Add(-time.Minute).Unix(), "role": "user", "permissions": []string{PermSecretsCreate, PermSecretsRead}}
 	}
 	cases := []struct {
 		name   string
@@ -102,6 +102,11 @@ func TestVerifySignedTokens(t *testing.T) {
 		{name: "invalid email", change: func(c jwt.MapClaims) { c["email"] = "invalid" }},
 		{name: "email wrong type", change: func(c jwt.MapClaims) { c["email"] = 42 }},
 		{name: "display name forbidden", change: func(c jwt.MapClaims) { c["email"] = "User <user@example.com>" }},
+		{name: "missing role (token issued before RBAC)", change: func(c jwt.MapClaims) { delete(c, "role") }},
+		{name: "empty role", change: func(c jwt.MapClaims) { c["role"] = "" }},
+		{name: "role wrong type", change: func(c jwt.MapClaims) { c["role"] = 1 }},
+		{name: "permissions wrong type", change: func(c jwt.MapClaims) { c["permissions"] = "secrets:read" }},
+		{name: "permissions optional", change: func(c jwt.MapClaims) { delete(c, "permissions") }, valid: true},
 		{name: "oversized email", change: func(c jwt.MapClaims) { c["email"] = strings.Repeat("a", 310) + "@example.com" }},
 	}
 	for _, test := range cases {
@@ -124,10 +129,10 @@ func TestVerifySignedTokens(t *testing.T) {
 			}
 			user, err := verifier.Verify("Bearer " + token)
 			if test.valid {
-				if err != nil || user.ID != id || user.Email != "user@example.com" {
+				if err != nil || user.ID != id || user.Email != "user@example.com" || user.Role != "user" {
 					t.Fatalf("valid token: %#v %v", user, err)
 				}
-			} else if err != ErrUnauthorized || user != (User{}) {
+			} else if err != ErrUnauthorized || !isZero(user) {
 				t.Fatalf("rejected token must return generic error and no identity: %#v %v", user, err)
 			}
 		})
@@ -137,8 +142,19 @@ func TestVerifySignedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, header := range []string{"", "Bearer", "Basic " + validToken, "Bearer invalid", "Bearer " + validToken + " extra", validToken} {
-		if user, err := verifier.Verify(header); err != ErrUnauthorized || user != (User{}) {
+		if user, err := verifier.Verify(header); err != ErrUnauthorized || !isZero(user) {
 			t.Fatalf("invalid header accepted: %#v %v", user, err)
 		}
+	}
+}
+
+func isZero(user User) bool {
+	return user.ID == "" && user.Email == "" && user.Role == "" && user.Permissions == nil
+}
+
+func TestCan(t *testing.T) {
+	user := User{Permissions: []string{PermSecretsRead}}
+	if !user.Can(PermSecretsRead) || user.Can(PermSecretsCreate) || (User{}).Can(PermSecretsRead) {
+		t.Fatal("permission check is wrong")
 	}
 }

@@ -92,6 +92,23 @@ th, td { padding: 9px 10px 9px 0; border-bottom: 1px solid #e7e7e1; vertical-ali
 th { font-weight: 500; color: #6c6c64; }
 .delete-area { border-top: 1px solid #ddd; margin-top: 26px; padding-top: 16px; }
 .delete-area > .quiet { margin-left: -12px; }
+.role-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid #c9c9c3; border-radius: 3px; font-size: 11px; color: #55554d; white-space: nowrap; }
+.section-tabs { padding: 0; margin: -8px 0 26px; }
+.workspace.single { grid-template-columns: minmax(0, 1fr); }
+.panel { border: 1px solid #d5d5cf; background: #fff; padding: 22px 24px; margin-bottom: 22px; }
+.panel h2 { font-size: 16px; margin-bottom: 16px; }
+.panel h2 .muted { font-weight: 400; margin-left: 6px; }
+.panel > .hint { margin: 12px 0 0; }
+.user-form fieldset { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.user-form fieldset > label { margin: 0; }
+.users-table td { vertical-align: middle; }
+.users-table button { font-size: 12px; padding: 5px 10px; white-space: nowrap; }
+.role-edit { display: flex; gap: 6px; align-items: center; }
+.role-edit select { width: auto; min-width: 130px; padding: 5px 8px; font-size: 12px; }
+.status { color: #3f6b3a; }
+.status.blocked { color: #a32929; }
+.matrix th span { display: block; font-weight: 400; font-size: 11px; }
+.matrix td:not(:first-child), .matrix th:not(:first-child) { text-align: center; padding-left: 10px; }
 .response { border-top: 1px solid #d5d5cf; margin-top: 28px; padding-top: 16px; }
 .response summary { font-size: 12px; overflow-wrap: anywhere; }
 .response summary code { margin: 0 10px; }
@@ -109,4 +126,6 @@ th { font-weight: 500; color: #6c6c64; }
   .login { margin: 18px auto 50px; }
   .input-row { flex-wrap: wrap; }
   .input-row input { flex-basis: 180px; }
+  .panel { padding: 18px 16px; }
+  .user-form fieldset { grid-template-columns: minmax(0, 1fr); }
 }

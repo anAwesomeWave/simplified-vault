@@ -73,7 +73,7 @@ func startConsumer(t *testing.T, env itEnv, smtpPort int, drain time.Duration) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	uc := usecase.NewNotificationUC(mailer, "https://vault.test", usecase.RetryPolicy{Initial: 100 * time.Millisecond, Max: 200 * time.Millisecond}, log)
+	uc := usecase.NewNotificationUC(mailer, "https://vault.test", usecase.RetryPolicy{Initial: 100 * time.Millisecond, Max: 200 * time.Millisecond}, log, nil)
 	c := NewConsumer(Config{Broker: env.broker, Workers: 2, DrainTimeout: drain}, uc, log).(*consumer)
 
 	ctx, cancel := context.WithCancel(context.Background())

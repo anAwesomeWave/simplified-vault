@@ -3,9 +3,12 @@ package usecase
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/anAwesomeWave/simplified-vault/auth/internal/models"
 	serverErrors "github.com/anAwesomeWave/simplified-vault/auth/internal/server_errors"
@@ -43,7 +46,55 @@ func (r *fakeRepo) GetUserByEmail(_ context.Context, email models.Email) (*model
 	return u, nil
 }
 
+func (r *fakeRepo) GetUserByID(_ context.Context, id uuid.UUID) (*models.User, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	for _, u := range r.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return nil, serverErrors.ErrUserNotFound
+}
+
+func (r *fakeRepo) ListUsers(context.Context) ([]*models.User, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	out := make([]*models.User, 0, len(r.users))
+	for _, u := range r.users {
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b *models.User) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out, nil
+}
+
+func (r *fakeRepo) UpdateUser(ctx context.Context, id uuid.UUID, role *models.Role, disabled *bool) (*models.User, error) {
+	u, err := r.GetUserByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if role != nil {
+		u.Role = *role
+	}
+	if disabled != nil {
+		u.Disabled = *disabled
+	}
+	return u, nil
+}
+
+func (r *fakeRepo) CountUsers(context.Context) ([]models.UserCount, error) { return nil, r.err }
+
 func (r *fakeRepo) Ping(context.Context) error { return r.err }
+
+// add кладёт пользователя прямо в репозиторий (пароль - "s3cret-pass")
+func (r *fakeRepo) add(email string, role models.Role, disabled bool) *models.User {
+	u := models.NewUser(models.Email(email), "hash:s3cret-pass", role, time.Now())
+	u.Disabled = disabled
+	r.users[u.Email] = u
+	return u
+}
 
 type fakeHasher struct {
 	hashCalls, dummyCalls int
@@ -65,6 +116,21 @@ type fakeIssuer struct{}
 func (fakeIssuer) Issue(u *models.User) (string, error) { return "token:" + u.ID.String(), nil }
 func (fakeIssuer) TTL() time.Duration                   { return 15 * time.Minute }
 
+// fakeVerifier принимает токены вида "token:<uuid>" (их выпускает fakeIssuer)
+type fakeVerifier struct{}
+
+func (fakeVerifier) Verify(token string) (uuid.UUID, error) {
+	id, err := uuid.Parse(strings.TrimPrefix(token, "token:"))
+	if err != nil || !strings.HasPrefix(token, "token:") {
+		return uuid.Nil, serverErrors.ErrUnauthorized
+	}
+	return id, nil
+}
+
+func newUC(repo *fakeRepo, hasher *fakeHasher) *authUC {
+	return NewAuthUC(repo, hasher, fakeIssuer{}, fakeVerifier{}, nil, nil).(*authUC)
+}
+
 var ctx = context.Background()
 
 func creds(email, password string) models.Credentials {
@@ -73,7 +139,7 @@ func creds(email, password string) models.Credentials {
 
 func TestRegister(t *testing.T) {
 	repo, hasher := newFakeRepo(), &fakeHasher{}
-	uc := NewAuthUC(repo, hasher, fakeIssuer{})
+	uc := newUC(repo, hasher)
 
 	id, err := uc.Register(ctx, creds(" Anna@Company.com ", "0123456789"))
 	if err != nil {
@@ -83,7 +149,7 @@ func TestRegister(t *testing.T) {
 	if !ok {
 		t.Fatal("user is not stored under normalized email")
 	}
-	if u.ID != id || u.PasswordHash != "hash:0123456789" {
+	if u.ID != id || u.PasswordHash != "hash:0123456789" || u.Role != models.RoleUser || u.Disabled {
 		t.Fatalf("stored user = %+v", u)
 	}
 
@@ -103,7 +169,7 @@ func TestRegisterValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		hasher := &fakeHasher{}
-		_, err := NewAuthUC(newFakeRepo(), hasher, fakeIssuer{}).Register(ctx, creds(tc.email, tc.password))
+		_, err := newUC(newFakeRepo(), hasher).Register(ctx, creds(tc.email, tc.password))
 		if !errors.Is(err, tc.want) {
 			t.Errorf("err = %v, want %v", err, tc.want)
 		}
@@ -116,7 +182,7 @@ func TestRegisterValidation(t *testing.T) {
 func TestRegisterRepoError(t *testing.T) {
 	repo := newFakeRepo()
 	repo.err = errors.New("db down")
-	_, err := NewAuthUC(repo, &fakeHasher{}, fakeIssuer{}).Register(ctx, creds("a@b.co", "0123456789"))
+	_, err := newUC(repo, &fakeHasher{}).Register(ctx, creds("a@b.co", "0123456789"))
 	if err == nil || errors.Is(err, serverErrors.ErrEmailTaken) || !strings.Contains(err.Error(), "db down") {
 		t.Fatalf("err = %v", err)
 	}
@@ -124,7 +190,7 @@ func TestRegisterRepoError(t *testing.T) {
 
 func TestLogin(t *testing.T) {
 	repo, hasher := newFakeRepo(), &fakeHasher{}
-	uc := NewAuthUC(repo, hasher, fakeIssuer{})
+	uc := newUC(repo, hasher)
 	id, _ := uc.Register(ctx, creds("ivan@company.com", "s3cret-pass"))
 
 	token, err := uc.Login(ctx, creds("IVAN@company.com", "s3cret-pass"))
@@ -139,7 +205,7 @@ func TestLogin(t *testing.T) {
 
 func TestLoginInvalidCredentials(t *testing.T) {
 	repo, hasher := newFakeRepo(), &fakeHasher{}
-	uc := NewAuthUC(repo, hasher, fakeIssuer{})
+	uc := newUC(repo, hasher)
 	_, _ = uc.Register(ctx, creds("ivan@company.com", "s3cret-pass"))
 
 	cases := []struct {
@@ -168,7 +234,7 @@ func TestLoginInvalidCredentials(t *testing.T) {
 func TestLoginRepoError(t *testing.T) {
 	repo := newFakeRepo()
 	repo.err = errors.New("db down")
-	_, err := NewAuthUC(repo, &fakeHasher{}, fakeIssuer{}).Login(ctx, creds("a@b.co", "0123456789"))
+	_, err := newUC(repo, &fakeHasher{}).Login(ctx, creds("a@b.co", "0123456789"))
 	if err == nil || errors.Is(err, serverErrors.ErrInvalidCredentials) {
 		t.Fatalf("err = %v; infrastructure errors must not look like bad credentials", err)
 	}
@@ -176,7 +242,7 @@ func TestLoginRepoError(t *testing.T) {
 
 func TestCheckHealth(t *testing.T) {
 	repo := newFakeRepo()
-	uc := NewAuthUC(repo, &fakeHasher{}, fakeIssuer{})
+	uc := newUC(repo, &fakeHasher{})
 	if err := uc.CheckHealth(ctx); err != nil {
 		t.Fatal(err)
 	}

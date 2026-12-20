@@ -14,19 +14,25 @@ import (
 
 	"github.com/anAwesomeWave/simplified-vault/auth/internal/auth"
 	"github.com/anAwesomeWave/simplified-vault/auth/internal/models"
+	serverErrors "github.com/anAwesomeWave/simplified-vault/auth/internal/server_errors"
 )
 
 const minRSABits = 2048
 
 // Claims — полезная нагрузка JWT.
+//
+// role и permissions - роль пользователя на момент входа и её права
+// (отсортированы). Gateway отклоняет токены без role
 type Claims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
+	UserID      string   `json:"user_id"`
+	Email       string   `json:"email"`
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions"`
 	jwt.RegisteredClaims
 }
 
 // jwtIssuer подписывает access-токены приватным RSA-ключом (RS256). Gateway
-// проверяет их публичным ключом и берёт user_id и email прямо из claims
+// проверяет их публичным ключом и берёт user_id, email, role и permissions из claims
 type jwtIssuer struct {
 	key      *rsa.PrivateKey
 	issuer   string
@@ -63,11 +69,16 @@ func (i *jwtIssuer) TTL() time.Duration { return i.ttl }
 
 // Issue возвращает подписанный токен для пользователя.
 func (i *jwtIssuer) Issue(u *models.User) (string, error) {
+	if !u.Role.Valid() {
+		return "", fmt.Errorf("token: user has unknown role %q", u.Role)
+	}
 	userID := u.ID.String()
 	now := i.now().UTC().Truncate(time.Second)
 	claims := Claims{
-		UserID: userID,
-		Email:  u.Email.String(),
+		UserID:      userID,
+		Email:       u.Email.String(),
+		Role:        u.Role.String(),
+		Permissions: u.Role.PermissionStrings(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    i.issuer,
 			Subject:   userID,
@@ -83,6 +94,60 @@ func (i *jwtIssuer) Issue(u *models.User) (string, error) {
 		return "", fmt.Errorf("token: sign: %w", err)
 	}
 	return signed, nil
+}
+
+// jwtVerifier проверяет access-токены публичной половиной ключа auth теми же
+// правилами, что и gateway: только RS256, обязательные exp, iss и aud
+type jwtVerifier struct {
+	key      *rsa.PublicKey
+	issuer   string
+	audience string
+	now      func() time.Time
+}
+
+// NewJWTVerifier создаёт проверяющего токены, выпущенные NewJWTIssuer
+func NewJWTVerifier(key *rsa.PublicKey, issuer, audience string) (auth.TokenVerifier, error) {
+	v, err := newJWTVerifier(key, issuer, audience)
+	if err != nil {
+		return nil, err // явный nil: типизированный nil в интерфейсе не равен nil
+	}
+	return v, nil
+}
+
+func newJWTVerifier(key *rsa.PublicKey, issuer, audience string) (*jwtVerifier, error) {
+	if key == nil {
+		return nil, errors.New("token: nil public key")
+	}
+	if key.N.BitLen() < minRSABits {
+		return nil, fmt.Errorf("token: RSA key must be at least %d bits, got %d", minRSABits, key.N.BitLen())
+	}
+	if issuer == "" || audience == "" {
+		return nil, errors.New("token: issuer and audience are required")
+	}
+	return &jwtVerifier{key: key, issuer: issuer, audience: audience, now: time.Now}, nil
+}
+
+// Verify проверяет токен и возвращает id пользователя. Любая ошибка проверки -
+// ErrUnauthorized (подробности клиенту не нужны)
+func (v *jwtVerifier) Verify(token string) (uuid.UUID, error) {
+	var claims Claims
+	_, err := jwt.ParseWithClaims(token, &claims,
+		func(*jwt.Token) (any, error) { return v.key, nil },
+		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuer(v.issuer),
+		jwt.WithAudience(v.audience),
+		jwt.WithIssuedAt(),
+		jwt.WithTimeFunc(v.now),
+	)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("%w: %v", serverErrors.ErrUnauthorized, err)
+	}
+	id, err := uuid.Parse(claims.UserID)
+	if err != nil || claims.Subject != claims.UserID {
+		return uuid.Nil, fmt.Errorf("%w: bad user_id/sub", serverErrors.ErrUnauthorized)
+	}
+	return id, nil
 }
 
 // LoadRSAPrivateKey читает приватный RSA-ключ в PEM (PKCS#1 или PKCS#8) из файла.

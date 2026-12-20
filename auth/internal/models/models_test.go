@@ -69,8 +69,8 @@ func TestPasswordErrorMessagesMatchLimits(t *testing.T) {
 
 func TestNewUser(t *testing.T) {
 	now := time.Date(2026, 11, 3, 13, 0, 0, 0, time.FixedZone("MSK", 3*3600))
-	a := NewUser("anna@company.com", "hash", now)
-	b := NewUser("anna@company.com", "hash", now)
+	a := NewUser("anna@company.com", "hash", RoleReader, now)
+	b := NewUser("anna@company.com", "hash", RoleUser, now)
 	if a.ID == b.ID {
 		t.Fatal("ids must be unique")
 	}
@@ -79,5 +79,8 @@ func TestNewUser(t *testing.T) {
 	}
 	if a.CreatedAt.Location() != time.UTC || !a.CreatedAt.Equal(now) {
 		t.Fatalf("created_at = %v", a.CreatedAt)
+	}
+	if a.Role != RoleReader || a.Disabled {
+		t.Fatalf("role/disabled = %q/%v", a.Role, a.Disabled)
 	}
 }

@@ -47,7 +47,7 @@ const (
 // newUC возвращает usecase без реальных пауз; sleeps накапливает запрошенные паузы
 func newUC(m *fakeMailer) (*notificationUC, *[]time.Duration) {
 	uc := NewNotificationUC(m, "https://vault.example.com/", RetryPolicy{Initial: time.Second, Max: 4 * time.Second},
-		slog.New(slog.NewTextHandler(io.Discard, nil))).(*notificationUC)
+		slog.New(slog.NewTextHandler(io.Discard, nil)), nil).(*notificationUC)
 	var sleeps []time.Duration
 	uc.sleep = func(ctx context.Context, d time.Duration) error {
 		sleeps = append(sleeps, d)
@@ -238,5 +238,60 @@ func TestCancelStopsRetries(t *testing.T) {
 	err := uc.Handle(cctx, []byte(`{`+head+`"type":"access.decided","decision":"deny","requester_email":"ivan@company.com"}`))
 	if !errors.Is(err, context.Canceled) || serverErrors.IsPermanent(err) {
 		t.Fatalf("err = %v, want non-permanent context.Canceled", err)
+	}
+}
+
+// fakeMetrics - фейковая реализация notification.Metrics: запоминает вызовы
+type fakeMetrics struct {
+	events []string
+	emails []string
+}
+
+func (f *fakeMetrics) EventProcessed(eventType, result string) {
+	f.events = append(f.events, eventType+"/"+result)
+}
+func (f *fakeMetrics) EmailAttempted(result string) { f.emails = append(f.emails, result) }
+
+func TestMetricsRecordOutcomes(t *testing.T) {
+	decided := []byte(`{` + head + `"type":"access.decided","decision":"deny","requester_email":"ivan@company.com"}`)
+	cases := []struct {
+		name   string
+		body   []byte
+		errs   []error
+		events []string
+		emails []string
+	}{
+		{"handled after retry", decided, []error{errors.New("timeout")},
+			[]string{"access.decided/handled"}, []string{"retry", "sent"}},
+		{"permanent delivery", decided, []error{serverErrors.ErrPermanentDelivery},
+			[]string{"access.decided/failed"}, []string{"failed"}},
+		{"no mail", []byte(`{` + head + `"type":"secret.created","owner_id":"` + requestID + `","expires_at":"2026-11-04T10:15:00Z"}`), nil,
+			[]string{"secret.created/handled"}, nil},
+		{"invalid known type", []byte(`{` + head + `"type":"access.requested"}`), nil,
+			[]string{"access.requested/invalid"}, nil},
+		{"not json", []byte(`not json`), nil, []string{"/invalid"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fm := &fakeMetrics{}
+			uc, _ := newUC(&fakeMailer{errs: tc.errs})
+			uc.metrics = fm
+			_ = uc.Handle(ctx, tc.body)
+			if strings.Join(fm.events, ",") != strings.Join(tc.events, ",") || strings.Join(fm.emails, ",") != strings.Join(tc.emails, ",") {
+				t.Fatalf("events %v emails %v, want %v %v", fm.events, fm.emails, tc.events, tc.emails)
+			}
+		})
+	}
+}
+
+func TestCanceledRetryCountsAsFailedEvent(t *testing.T) {
+	fm := &fakeMetrics{}
+	uc, _ := newUC(&fakeMailer{errs: []error{errors.New("down")}})
+	uc.metrics = fm
+	cctx, cancel := context.WithCancel(ctx)
+	uc.sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
+	_ = uc.Handle(cctx, []byte(`{`+head+`"type":"access.decided","decision":"deny","requester_email":"ivan@company.com"}`))
+	if strings.Join(fm.events, ",") != "access.decided/failed" || strings.Join(fm.emails, ",") != "retry" {
+		t.Fatalf("events %v emails %v", fm.events, fm.emails)
 	}
 }

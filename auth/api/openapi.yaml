@@ -1,11 +1,26 @@
 openapi: 3.0.3
 info:
   title: simplified-vault auth
-  version: 1.0.0
+  version: 1.1.0
   description: |
-    Registration and login. Login returns an RS256 JWT (15 minutes, no refresh
-    tokens) with claims `user_id`, `email`, `sub`, `iss=auth`, `aud=secrets`,
-    `iat`, `nbf`, `exp`, `jti`.
+    Registration, login and user/role management (RBAC). Login returns an RS256
+    JWT (15 minutes, no refresh tokens) with claims `user_id`, `email`, `role`,
+    `permissions` (sorted), `sub`, `iss=auth`, `aud=secrets`, `iat`, `nbf`,
+    `exp`, `jti`.
+
+    Roles and permissions:
+
+    | role | permissions |
+    |---|---|
+    | admin | secrets:create, secrets:manage, secrets:read, users:manage, users:read |
+    | user | secrets:create, secrets:manage, secrets:read |
+    | reader | secrets:read |
+    | auditor | users:read |
+
+    Self-registration always creates role `user`. Endpoints with a bearer
+    token check permissions against the user's CURRENT role in the database,
+    so role changes and blocking take effect immediately in auth (the role in
+    an already issued token stays valid until it expires).
 paths:
   /auth/register:
     post:
@@ -65,7 +80,148 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: |
+            `account_disabled` - the password is correct but the account is
+            disabled by an administrator
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /auth/me:
+    get:
+      summary: Current user (role and permissions from the database)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /auth/admin/roles:
+    get:
+      summary: Roles and their permissions (requires users:read)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Role matrix
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RoleInfo' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /auth/admin/users:
+    get:
+      summary: List users ordered by created_at (requires users:read)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      summary: Create a user with a role (requires users:manage)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUser' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id]
+                properties:
+                  user_id: { type: string, format: uuid }
+        '400':
+          description: |
+            Invalid JSON, `invalid_email`, `password_too_short`,
+            `password_too_long` or `invalid_role`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`email_taken`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /auth/admin/users/{id}:
+    patch:
+      summary: Change role and/or block a user (requires users:manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateUser' }
+      responses:
+        '200':
+          description: The user after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '400':
+          description: Invalid JSON, `invalid_role`, or `invalid_request` (no field set)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`not_found` - no user with this id'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            `self_modification` - an administrator cannot change their own
+            role or disable themselves
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Unauthorized:
+      description: |
+        `unauthorized` - missing, malformed, expired or foreign token, or its
+        user no longer exists. Sent with `WWW-Authenticate: Bearer`
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: |
+        `forbidden` - the current role lacks the required permission;
+        `account_disabled` - the user is disabled
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
   schemas:
     Credentials:
       type: object
@@ -73,6 +229,54 @@ components:
       properties:
         email: { type: string, format: email, example: anna@company.com }
         password: { type: string, minLength: 10, format: password }
+    Role:
+      type: string
+      enum: [admin, user, reader, auditor]
+    Permission:
+      type: string
+      enum: ['secrets:create', 'secrets:read', 'secrets:manage', 'users:read', 'users:manage']
+    Me:
+      type: object
+      required: [user_id, email, role, permissions, disabled]
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role: { $ref: '#/components/schemas/Role' }
+        permissions:
+          type: array
+          items: { $ref: '#/components/schemas/Permission' }
+        disabled: { type: boolean }
+    RoleInfo:
+      type: object
+      required: [role, permissions]
+      properties:
+        role: { $ref: '#/components/schemas/Role' }
+        permissions:
+          type: array
+          items: { $ref: '#/components/schemas/Permission' }
+    User:
+      type: object
+      required: [id, email, role, disabled, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role: { $ref: '#/components/schemas/Role' }
+        disabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+    CreateUser:
+      type: object
+      required: [email, password, role]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10, format: password }
+        role: { $ref: '#/components/schemas/Role' }
+    UpdateUser:
+      type: object
+      minProperties: 1
+      description: At least one field must be set
+      properties:
+        role: { $ref: '#/components/schemas/Role' }
+        disabled: { type: boolean }
     Error:
       type: object
       required: [error, message]

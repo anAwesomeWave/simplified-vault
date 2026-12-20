@@ -61,7 +61,7 @@ func TestFilePasswordsAndURLRoundTrip(t *testing.T) {
 func TestInvalidConfigRejectedWithoutLeakingPassword(t *testing.T) {
 	for _, item := range []struct{ key, value string }{
 		{"PUBLIC_BASE_URL", "https://u:password@example.test"}, {"PUBLIC_BASE_URL", "//example.test"},
-		{"PUBLIC_BASE_URL", "https://example.test?token=secret"}, {"HTTP_ADDR", "8000"},
+		{"PUBLIC_BASE_URL", "https://example.test?token=secret"}, {"HTTP_ADDR", "8000"}, {"METRICS_ADDR", "9000"},
 		{"POSTGRES_PORT", "0"}, {"RABBITMQ_PORT", "65536"},
 	} {
 		t.Run(item.key+item.value, func(t *testing.T) {
@@ -98,5 +98,24 @@ func TestPostgresHostListTargetsWritableNode(t *testing.T) {
 	t.Setenv("POSTGRES_HOST", " , ")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected an empty host list to fail")
+	}
+}
+
+func TestMetricsAddrDefaultsAndCanBeDisabled(t *testing.T) {
+	setup(t)
+	t.Setenv("METRICS_ADDR", "") // restored after the test
+	if err := os.Unsetenv("METRICS_ADDR"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(); err != nil || cfg.MetricsAddr != ":9000" {
+		t.Fatalf("default metrics address: %q %v", cfg.MetricsAddr, err)
+	}
+	t.Setenv("METRICS_ADDR", "")
+	if cfg, err := Load(); err != nil || cfg.MetricsAddr != "" {
+		t.Fatalf("empty METRICS_ADDR must disable metrics: %q %v", cfg.MetricsAddr, err)
+	}
+	t.Setenv("METRICS_ADDR", "0.0.0.0:9100")
+	if cfg, err := Load(); err != nil || cfg.MetricsAddr != "0.0.0.0:9100" {
+		t.Fatalf("custom metrics address: %q %v", cfg.MetricsAddr, err)
 	}
 }

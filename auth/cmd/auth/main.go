@@ -1,4 +1,5 @@
-// Команда auth запускает сервис auth: регистрация, вход и выпуск JWT.
+// Команда auth запускает сервис auth: регистрация, вход, выпуск JWT и
+// управление пользователями и ролями (RBAC).
 package main
 
 import (
@@ -72,7 +73,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	srv := server.NewServer(cfg, pool, log)
-	if err := srv.Run(errCh); err != nil {
+	if err := srv.Run(termCtx, errCh); err != nil {
 		return fmt.Errorf("failed to run server: %w", err)
 	}
 

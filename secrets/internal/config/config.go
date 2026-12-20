@@ -12,6 +12,7 @@ import (
 
 type Config struct {
 	HTTPAddr      string
+	MetricsAddr   string // empty disables the Prometheus listener
 	PublicBaseURL string
 	PostgresURL   string
 	RedisAddr     string
@@ -22,6 +23,7 @@ type Config struct {
 func Load() (Config, error) {
 	c := Config{
 		HTTPAddr: env("HTTP_ADDR", ":8000"), PublicBaseURL: env("PUBLIC_BASE_URL", "http://localhost:8000"),
+		MetricsAddr:   env("METRICS_ADDR", ":9000"),
 		RedisAddr:     env("REDIS_ADDR", "redis:6379"),
 		MasterKeyFile: env("MASTER_KEY_FILE", "/run/secrets/master_key"),
 	}
@@ -32,6 +34,11 @@ func Load() (Config, error) {
 	c.PublicBaseURL = strings.TrimRight(c.PublicBaseURL, "/")
 	if _, _, err := net.SplitHostPort(c.HTTPAddr); err != nil {
 		return Config{}, errors.New("HTTP_ADDR must be host:port")
+	}
+	if c.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
+			return Config{}, errors.New("METRICS_ADDR must be host:port or empty")
+		}
 	}
 	if _, _, err := net.SplitHostPort(c.RedisAddr); err != nil {
 		return Config{}, errors.New("REDIS_ADDR must be host:port")

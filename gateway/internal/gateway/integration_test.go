@@ -59,6 +59,7 @@ func TestIntegrationWithSecrets(t *testing.T) {
 		}
 		token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 			"user_id": accounts[credentials.Email], "email": credentials.Email, "iss": "auth", "aud": []string{"secrets"}, "exp": time.Now().Add(15 * time.Minute).Unix(),
+			"role": "user", "permissions": []string{auth.PermSecretsCreate, auth.PermSecretsRead, auth.PermSecretsManage},
 		}).SignedString(key)
 		if err != nil {
 			t.Error(err)

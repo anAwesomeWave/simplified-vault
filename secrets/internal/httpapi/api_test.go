@@ -60,7 +60,7 @@ func (s stubService) Revoke(c context.Context, u domain.User, id string) error {
 }
 
 func testHandler(service domain.Service) http.Handler {
-	return New(service, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second)
+	return New(service, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, time.Second)
 }
 
 func perform(h http.Handler, method, path, body string) *httptest.ResponseRecorder {

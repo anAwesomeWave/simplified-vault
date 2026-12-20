@@ -51,7 +51,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	srv := server.NewServer(cfg, rabbitPassword, log)
 	if err := srv.Run(errCh); err != nil {
 		return fmt.Errorf("failed to run server: %w", err)
