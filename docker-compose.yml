@@ -304,7 +304,7 @@ services:
         aliases: [rabbitmq]
       mon-mq: {}
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
       interval: 10s
       timeout: 5s
       retries: 12

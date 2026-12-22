@@ -216,11 +216,6 @@ RabbitMQ — кластер из трёх узлов с quorum-очередям�
 с обоснованием — в [docs/reliability.md](docs/reliability.md). Скрипты демонстраций
 работают с хоста; если они упираются в лимит WAF (429), повторите через минуту.
 
-Стек с кластером использует новые volumes (`secrets-replica-data`,
-`rabbitmq-1..3-data`). Данные прежнего одиночного `rabbitmq-data` не переносятся;
-неотправленные события остаются в outbox secrets. Если в старом брокере уже была
-classic-очередь `notification.events`, удалите её — тип очереди при повторном
-объявлении не меняется.
 
 Контракты и локальная разработка описаны в README соответствующих сервисов:
 [gateway](gateway/README.md), [auth](auth/README.md), [secrets](secrets/README.md),

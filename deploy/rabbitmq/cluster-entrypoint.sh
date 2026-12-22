@@ -34,6 +34,8 @@ unset password cookie
 
 # Плагин метрик входит в поставку RabbitMQ; включение идемпотентно.
 rabbitmq-plugins enable --offline rabbitmq_prometheus >/dev/null
+# При umask 077 файл создаётся с правами 0600 от root, а брокер работает от rabbitmq.
+chown rabbitmq:rabbitmq /etc/rabbitmq/enabled_plugins
 
 export RABBITMQ_CONFIG_FILE=/etc/rabbitmq/secrets.conf
 exec docker-entrypoint.sh rabbitmq-server
