@@ -7,7 +7,7 @@
      есть HSTS, TLS 1.1 и ниже не принимаются, CRL опубликован.
   2. Правило «сканеры»: User-Agent sqlmap/nikto/nuclei -> 403 waf_blocked.
   3. Правило «служебные пути»: /.env, /.git/config, /backup.sql -> 403.
-  4. OWASP CRS: SQL-инъекция и XSS в параметрах -> 403; метод TRACE -> 405.
+  4. OWASP CRS: инъекции и PUT -> 403, TRACE -> 405, PATCH и DELETE доходят до gateway.
   5. Тюнинг CRS: SQL и HTML в тексте секрета не блокируются WAF (дальше — 401 gateway).
   6. Лимит: не более 10 запросов к API в минуту — 11-й получает 429.
 Проверка 6 расходует минутный лимит этого адреса: повторный запуск — через минуту.
@@ -103,24 +103,31 @@ def main():
     result(status == 200, f"CRL опубликован по HTTP: {status}")
 
     print("2. Правило WAF: сканеры уязвимостей по User-Agent")
-    for agent in ("sqlmap/1.8.2#stable (https://sqlmap.org)", "Mozilla/5.00 (Nikto/2.5.0)", "Nuclei - Open-source project"):
+    for agent in ("sqlmap/1.8", "Mozilla/5.00 (Nikto/2.5.0)", "Nuclei", "Nmap"):
         status, _, payload = call("GET", BASE + "/", {"User-Agent": agent})
         result(blocked(status, payload), f"{agent[:30]!r}: {status}")
     status, _, _ = call("GET", BASE + "/", {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0"})
     result(status == 200, f"обычный браузер пропускается: {status}")
 
     print("3. Правило WAF: служебные и чувствительные пути")
-    for path in ("/.env", "/.git/config", "/backup.sql", "/wp-admin/", "/server-status"):
+    for path in ("/.env", "/.git/config", "/backup.sql", "/backup.BAK", "/wp-admin/", "/server-status", "/metrics"):
         status, _, payload = call("GET", BASE + path)
         result(blocked(status, payload), f"{path}: {status}")
+    status, _, _ = call("GET", BASE + "/metrics-help")
+    result(status == 404, f"похожее имя пути доходит до gateway: {status}")
 
     print("4. OWASP CRS: инъекции и методы")
     for name, query in (("SQL-инъекция", "?id=1%27%20OR%20%271%27%3D%271"), ("XSS", "?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"),
                         ("обход каталога", "?file=..%2F..%2F..%2Fetc%2Fpasswd")):
         status, _, payload = call("GET", BASE + "/" + query)
         result(blocked(status, payload), f"{name}: {status}")
+    status, _, payload = call("PUT", BASE + "/")
+    result(blocked(status, payload), f"метод PUT: {status}")
     status, _, _ = call("TRACE", BASE + "/")
     result(status == 405, f"метод TRACE: {status}")
+    for method in ("PATCH", "DELETE"):
+        status, _, payload = call(method, BASE + "/")
+        result(status == 404 and (payload or {}).get("error") == "not_found", f"{method} / дошёл до gateway: {status}")
 
     print("5. Тюнинг CRS: текст секрета с SQL и HTML не блокируется WAF")
     body = json.dumps({"title": "SQL", "text": "SELECT * FROM users WHERE id = '1' OR '1'='1'; <script>alert(1)</script>", "ttl_seconds": 60}).encode()

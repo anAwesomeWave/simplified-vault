@@ -20,8 +20,9 @@ services:
     image: owasp/modsecurity-crs:4.25.2-nginx-alpine-lts
     environment:
       HTTPS_PORT: "${HTTPS_PORT:-443}"
-      MODSEC_RULE_ENGINE: "On"
-      BLOCKING_PARANOIA: "1"
+      MODSEC_RULE_ENGINE: "On" # блокируем правила, не просто логируем
+      BLOCKING_PARANOIA: "1" # уровень строгости правил, у нас минимум
+      ALLOWED_METHODS: "GET HEAD POST PATCH DELETE OPTIONS"
       ANOMALY_INBOUND: "5"
       ANOMALY_OUTBOUND: "4"
       # Тела ответов не проверяются: в них тексты секретов (ложные срабатывания
