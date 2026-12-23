@@ -51,9 +51,9 @@ http {
         '"tls":"$ssl_protocol","rate_limit":"$limit_req_status"}';
     access_log /dev/stdout vault_json;
 
-    # ---- Правило WAF 1: не более 10 запросов к API в минуту с одного IP ----
-    # rate=10r/m — один запрос в 6 секунд; burst=9 nodelay пропускает первые
-    # 10 запросов сразу, 11-й в той же минуте получает 429. Пустой ключ лимит
+    # ---- Правило WAF 1: не более 50 запросов к API в минуту с одного IP ----
+    # rate=50r/m — один запрос примерно в 1,2 секунды; burst=49 nodelay пропускает
+    # первые 50 запросов сразу, 51-й получает 429. Пустой ключ лимит
     # не применяет: так исключаются адреса из rate-limit-exempt.inc
     # (подсеть нагрузочного стенда k6 и служебных проверок).
     geo $rate_limit_exempt {
@@ -64,7 +64,7 @@ http {
         1       "";
         default $binary_remote_addr;
     }
-    limit_req_zone $api_rate_limit_key zone=api_per_ip:10m rate=10r/m;
+    limit_req_zone $api_rate_limit_key zone=api_per_ip:10m rate=50r/m;
     limit_req_status 429;
     limit_req_log_level warn;
 
@@ -115,16 +115,17 @@ http {
         error_page 405 = @waf_method;
         error_page 429 = @waf_rate_limited;
 
-        # API: лимит 10 запросов в минуту на IP.
+        # API: лимит 50 запросов в минуту на IP.
         location /auth/ {
-            limit_req zone=api_per_ip burst=9 nodelay;
+            limit_req zone=api_per_ip burst=49 nodelay;
             include /etc/nginx/vault/proxy-app.inc;
         }
         location /secrets {
-            limit_req zone=api_per_ip burst=9 nodelay;
+            limit_req zone=api_per_ip burst=49 nodelay;
             include /etc/nginx/vault/proxy-app.inc;
         }
-        # Страница и статика интерфейса — без лимита, но под правилами WAF.
+        # Корень и статика интерфейса — без лимита. Глубокие ссылки /secrets/{id}
+        # совпадают с location /secrets и учитываются лимитом даже при ответе HTML.
         location / {
             include /etc/nginx/vault/proxy-app.inc;
         }
@@ -143,9 +144,9 @@ http {
         location @waf_rate_limited {
             modsecurity off;
             default_type application/json;
-            add_header Retry-After 6 always;
+            add_header Retry-After 2 always;
             add_header Cache-Control no-store always;
-            return 429 '{"error":"rate_limited","message":"Too many requests: at most 10 API requests per minute"}';
+            return 429 '{"error":"rate_limited","message":"Too many requests: at most 50 API requests per minute"}';
         }
     }
 

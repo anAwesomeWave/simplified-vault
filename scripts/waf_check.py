@@ -9,7 +9,7 @@
   3. Правило «служебные пути»: /.env, /.git/config, /backup.sql -> 403.
   4. OWASP CRS: инъекции и PUT -> 403, TRACE -> 405, PATCH и DELETE доходят до gateway.
   5. Тюнинг CRS: SQL и HTML в тексте секрета не блокируются WAF (дальше — 401 gateway).
-  6. Лимит: не более 10 запросов к API в минуту — 11-й получает 429.
+  6. Лимит: не более 50 запросов к API в минуту — 51-й получает 429.
 Проверка 6 расходует минутный лимит этого адреса: повторный запуск — через минуту.
 """
 import json
@@ -134,16 +134,16 @@ def main():
     status, _, payload = call("POST", BASE + "/secrets", {"Content-Type": "application/json"}, body)
     result(status == 401 and (payload or {}).get("error") == "unauthorized", f"запрос дошёл до gateway (401 без токена): {status}")
 
-    print("6. Правило WAF: не более 10 запросов к API в минуту с одного IP")
+    print("6. Правило WAF: не более 50 запросов к API в минуту с одного IP")
     statuses = []
-    for _ in range(12):
+    for _ in range(52):
         status, headers, payload = call("GET", BASE + "/secrets/shared")
         statuses.append(status)
         if status == 429:
             result((payload or {}).get("error") == "rate_limited" and headers.get("Retry-After"), "ответ 429 в формате API с Retry-After")
             break
     passed = 1 + statuses.count(401)  # +1 — запрос из проверки 5
-    result(429 in statuses and passed <= 10, f"пропущено {passed} запросов к API, затем 429 (коды: {statuses})")
+    result(429 in statuses and passed <= 50, f"пропущено {passed} запросов к API, затем 429 (коды: {statuses})")
     status, _, _ = call("GET", BASE + "/")
     result(status == 200, f"страница интерфейса без лимита: {status}")
 

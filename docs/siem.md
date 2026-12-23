@@ -47,7 +47,7 @@ Kibana, Filebeat и ElastAlert2. Затем [scripts/kibana_setup.sh](../scripts
 | waf (nginx) | JSON-журнал доступа | IP клиента, метод, путь, код (403/429 — блокировки), User-Agent |
 | waf (ModSecurity) | JSON-аудит | сработавшие правила (`modsec.messages`: id, сообщение, данные) |
 | haproxy | JSON + текстовые события | backend и сервер, время, код завершения; `Server ... is DOWN` |
-| gateway | JSON (slog) | каждый запрос: маршрут, код, IP, `user_id`, роль, `deny_reason` (ACL, RBAC, rate limit) |
+| gateway | JSON (slog) | каждый запрос: маршрут, код, IP, `user_id`, роль, `deny_reason` (ACL, RBAC) |
 | auth | JSON (slog) | `auth.login.succeeded` и `auth.login.failed` (IP, email, причина), действия администраторов, `auth.access.denied` |
 | secrets | JSON (slog) | каждый запрос: маршрут, код, `user_id`, IP (без текстов и названий секретов) |
 | notification | JSON (slog) | обработка событий, ошибки SMTP |

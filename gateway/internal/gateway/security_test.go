@@ -10,12 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"simple-vault/gateway/internal/acl"
 	"simple-vault/gateway/internal/auth"
 	"simple-vault/gateway/internal/metrics"
-	"simple-vault/gateway/internal/ratelimit"
 )
 
 func mustPrefixes(t *testing.T, value string) acl.Prefixes {
@@ -38,7 +36,7 @@ func securedFixture(t *testing.T, upstream http.Handler, policy acl.Policy) (*Ha
 	verifier, _ := verifierAndToken(t)
 	logs := &bytes.Buffer{}
 	resolver := acl.Resolver{Trusted: mustPrefixes(t, "10.77.2.0/24")}
-	h := New(target(t, server.URL), target(t, server.URL), verifier, ratelimit.New(100, time.Minute),
+	h := New(target(t, server.URL), target(t, server.URL), verifier,
 		slog.New(slog.NewJSONHandler(logs, nil)), WithACL(policy, resolver), WithMetrics(metrics.New()))
 	t.Cleanup(h.CloseIdleConnections)
 	return h, logs
@@ -176,29 +174,12 @@ func TestIPACL(t *testing.T) {
 	}
 }
 
-func TestLoginLimitUsesForwardedClientIP(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
-	t.Cleanup(server.Close)
-	verifier, _ := verifierAndToken(t)
-	h := New(target(t, server.URL), target(t, server.URL), verifier, ratelimit.New(1, time.Minute),
-		slog.New(slog.NewTextHandler(io.Discard, nil)), WithACL(acl.Policy{}, acl.Resolver{Trusted: mustPrefixes(t, "10.77.2.0/24")}))
-	t.Cleanup(h.CloseIdleConnections)
-	if w := viaProxy(h, "POST", "/auth/login", "198.51.100.1", ""); w.Code != 200 {
-		t.Fatal("first login rejected")
-	}
-	assertError(t, viaProxy(h, "POST", "/auth/login", "198.51.100.1", ""), 429, "rate_limited")
-	// Another client behind the same proxy has its own budget.
-	if w := viaProxy(h, "POST", "/auth/login", "198.51.100.2", ""); w.Code != 200 {
-		t.Fatal("clients behind one proxy must not share a login budget")
-	}
-}
-
 func TestMetricsEndpoint(t *testing.T) {
 	m := metrics.New()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
 	t.Cleanup(server.Close)
 	verifier, _ := verifierAndToken(t)
-	h := New(target(t, server.URL), target(t, server.URL), verifier, ratelimit.New(1, time.Minute),
+	h := New(target(t, server.URL), target(t, server.URL), verifier,
 		slog.New(slog.NewTextHandler(io.Discard, nil)), WithMetrics(m))
 	t.Cleanup(h.CloseIdleConnections)
 	perform(h, "GET", "/secrets", "", "")
@@ -209,9 +190,8 @@ func TestMetricsEndpoint(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`vault_gateway_http_requests_total{code="401",method="GET",route="secrets"} 1`,
-		`vault_gateway_http_requests_total{code="429",method="POST",route="auth_login"} 1`,
+		`vault_gateway_http_requests_total{code="200",method="POST",route="auth_login"} 2`,
 		`vault_gateway_denied_total{reason="unauthorized"} 1`,
-		`vault_gateway_denied_total{reason="rate_limited"} 1`,
 		`vault_gateway_http_request_duration_seconds_bucket{route="auth_login"`,
 	} {
 		if !strings.Contains(body, want) {

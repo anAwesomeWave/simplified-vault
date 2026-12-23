@@ -50,7 +50,7 @@ auth по-прежнему не видит secrets, notification — PostgreSQL.
 | --- | --- | --- |
 | gateway | `vault_gateway_http_requests_total{route,method,code}` | запросы по маршрутам и кодам |
 | gateway | `vault_gateway_http_request_duration_seconds{route}` | гистограмма задержки (p50/p95/p99) |
-| gateway | `vault_gateway_denied_total{reason}` | отказы: `acl`, `admin_acl`, `unauthorized`, `forbidden` (RBAC), `rate_limited` |
+| gateway | `vault_gateway_denied_total{reason}` | отказы: `acl`, `admin_acl`, `unauthorized`, `forbidden` (RBAC) |
 | gateway | `vault_gateway_upstream_errors_total{upstream,kind}` | недоступность или таймаут auth и secrets |
 | auth | `vault_auth_logins_total{result}` | входы: `success`, `invalid_credentials`, `disabled`, `error` |
 | auth | `vault_auth_registrations_total{result}`, `vault_auth_admin_actions_total{action,result}` | регистрации, действия администраторов |

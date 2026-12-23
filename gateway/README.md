@@ -1,5 +1,5 @@
-API gateway на Go для `simple-vault`: проверка JWT, RBAC, ACL по IP, проксирование,
-ограничение частоты входа и метрики Prometheus. Баз данных у gateway нет.
+API gateway на Go для `simple-vault`: проверка JWT, RBAC, ACL по IP, проксирование
+и метрики Prometheus. Баз данных у gateway нет.
 
 | Маршрут | Поведение |
 | --- | --- |
@@ -7,7 +7,7 @@ API gateway на Go для `simple-vault`: проверка JWT, RBAC, ACL по 
 | `GET /secrets/{id}` с `Accept: text/html` | Интерфейс по ссылке из письма; запросы JSON проходят обычную JWT-проверку |
 | `GET /health/live` | Проверка живости; ACL и журнал доступа к ней не применяются |
 | `POST /auth/register` | Передача запроса в `AUTH_URL` без JWT |
-| `POST /auth/login` | Передача в `AUTH_URL`, по умолчанию не более 5 запросов в минуту с IP клиента; затем 429 |
+| `POST /auth/login` | Передача в `AUTH_URL`; частоту запросов ограничивает WAF |
 | `GET /auth/me` | Проверка JWT, передача в auth вместе с `Authorization` |
 | `/auth/admin/*` | Проверка JWT и `ADMIN_ALLOW_CIDRS`; `GET` требует `users:read`, остальное — `users:manage` |
 | Восемь операций `/secrets` | Проверка JWT и прав, передача в `SECRETS_URL` |

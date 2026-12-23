@@ -849,7 +849,7 @@
     {
       "type": "timeseries",
       "title": "Gateway: отказы по причинам",
-      "description": "Запросы, отклонённые gateway: acl / admin_acl — ACL по IP, unauthorized — нет или неверный токен, forbidden — RBAC, rate_limited — превышен лимит.",
+      "description": "Запросы, отклонённые gateway: acl / admin_acl — ACL по IP, unauthorized — нет или неверный токен, forbidden — RBAC.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

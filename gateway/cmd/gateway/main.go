@@ -19,7 +19,6 @@ import (
 	"simple-vault/gateway/internal/frontend"
 	"simple-vault/gateway/internal/gateway"
 	"simple-vault/gateway/internal/metrics"
-	"simple-vault/gateway/internal/ratelimit"
 )
 
 func main() {
@@ -68,7 +67,7 @@ func run(logger *slog.Logger) error {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
 	collector := metrics.New()
-	handler := gateway.New(cfg.AuthURL, cfg.SecretsURL, verifier, ratelimit.New(cfg.LoginLimit, time.Minute), logger,
+	handler := gateway.New(cfg.AuthURL, cfg.SecretsURL, verifier, logger,
 		gateway.WithACL(cfg.ACL, acl.Resolver{Trusted: cfg.TrustedProxies}), gateway.WithMetrics(collector))
 	defer handler.CloseIdleConnections()
 	var routes http.Handler = handler

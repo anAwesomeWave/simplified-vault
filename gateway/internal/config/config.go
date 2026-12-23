@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"strconv"
 
 	"simple-vault/gateway/internal/acl"
 )
@@ -16,7 +15,6 @@ type Config struct {
 	AuthURL       *url.URL
 	SecretsURL    *url.URL
 	PublicKeyFile string
-	LoginLimit    int
 	TLSCertFile   string
 	TLSKeyFile    string
 	// MetricsAddr is the separate Prometheus listener; empty disables it.
@@ -43,10 +41,6 @@ func Load() (Config, error) {
 	c.SecretsURL, err = upstream("SECRETS_URL", "http://secrets:8000")
 	if err != nil {
 		return Config{}, err
-	}
-	c.LoginLimit, err = strconv.Atoi(env("LOGIN_REQUESTS_PER_MINUTE", "5"))
-	if err != nil || c.LoginLimit < 1 {
-		return Config{}, errors.New("LOGIN_REQUESTS_PER_MINUTE must be a positive integer")
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		return Config{}, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")

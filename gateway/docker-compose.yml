@@ -10,7 +10,6 @@ services:
       AUTH_URL: "${AUTH_URL:-http://auth:8000}"
       SECRETS_URL: "${SECRETS_URL:-http://secrets:8000}"
       JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
-      LOGIN_REQUESTS_PER_MINUTE: "${LOGIN_REQUESTS_PER_MINUTE:-5}"
     secrets: [jwt_public_key]
     networks: [backend]
     healthcheck:

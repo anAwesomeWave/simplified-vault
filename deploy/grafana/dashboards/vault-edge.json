@@ -353,72 +353,6 @@
     },
     {
       "type": "stat",
-      "title": "Gateway: отклонено rate limit (5м)",
-      "description": "Для сравнения: отказы по лимиту запросов в самом приложении (gateway).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(increase(vault_gateway_denied_total{job=\"gateway\", reason=\"rate_limited\"}[5m])) or vector(0)",
-          "legendFormat": "",
-          "refId": "A",
-          "range": false,
-          "instant": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 1
-              }
-            ]
-          },
-          "mappings": [],
-          "color": {
-            "mode": "thresholds"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
-      },
-      "id": 6,
-      "gridPos": {
-        "h": 6,
-        "w": 4,
-        "x": 16,
-        "y": 1
-      }
-    },
-    {
-      "type": "stat",
       "title": "Gateway: отклонено ACL (5м)",
       "description": "Для сравнения: отказы ACL по IP в gateway.",
       "datasource": {
@@ -740,7 +674,7 @@
     {
       "type": "timeseries",
       "title": "Frontends: ответы по классам кодов",
-      "description": "Ответы frontends HAProxy по классам кодов (1xx..5xx). Отказы gateway 403 (ACL/RBAC) и 429 (rate limit) учитываются в 4xx.",
+      "description": "Ответы frontends HAProxy по классам кодов (1xx..5xx). Отказы gateway 403 (ACL/RBAC) учитываются в 4xx.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -802,7 +736,7 @@
     {
       "type": "timeseries",
       "title": "Frontend app: доля 4xx и 5xx",
-      "description": "Доля ошибок на внешнем frontend и вклад отказов gateway по причинам (acl/admin_acl/forbidden → 403, rate_limited → 429, unauthorized → 401).",
+      "description": "Доля ошибок на внешнем frontend и вклад отказов gateway по причинам (acl/admin_acl/forbidden → 403, unauthorized → 401).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

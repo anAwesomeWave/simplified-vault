@@ -1,7 +1,7 @@
 name: simple-vault-stack
 
 # Путь запроса:
-#   клиент --HTTPS--> waf (nginx + ModSecurity + OWASP CRS, TLS, лимит 10 запросов/мин)
+#   клиент --HTTPS--> waf (nginx + ModSecurity + OWASP CRS, TLS, лимит 50 запросов/мин)
 #          --HTTP--> haproxy --roundrobin--> gateway x3 (JWT, RBAC, ACL по IP)
 #          gateway --> haproxy --> auth x2 (leastconn) / secrets x2 (roundrobin)
 # Мониторинг: Prometheus + Grafana, журналы: Filebeat -> Logstash -> Elasticsearch -> Kibana,
@@ -94,7 +94,6 @@ services:
       AUTH_URL: http://haproxy:8081
       SECRETS_URL: http://haproxy:8082
       JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
-      LOGIN_REQUESTS_PER_MINUTE: "${LOGIN_REQUESTS_PER_MINUTE:-5}"
       # X-Real-IP принимается только от HAProxy (сеть lb-gw).
       TRUSTED_PROXY_CIDRS: 10.77.2.0/24
       ACL_ALLOW_CIDRS: "${ACL_ALLOW_CIDRS:-}"

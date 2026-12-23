@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 	"simple-vault/gateway/internal/auth"
 	"simple-vault/gateway/internal/gateway"
-	"simple-vault/gateway/internal/ratelimit"
 )
 
 // Auth is a local fixture; scripts/smoke.py checks the complete stack with real auth.
@@ -74,7 +73,7 @@ func TestIntegrationWithSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := gateway.New(authURL, secretsURL, verifier, ratelimit.New(5, time.Minute), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := gateway.New(authURL, secretsURL, verifier, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	front := httptest.NewServer(handler)
 	t.Cleanup(func() { front.Close(); handler.CloseIdleConnections() })
 	client := &http.Client{Timeout: 20 * time.Second}

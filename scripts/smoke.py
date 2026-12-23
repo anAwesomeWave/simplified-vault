@@ -32,7 +32,7 @@ class Smoke:
         env = settings()
         # Ссылки в секретах и письмах строятся от публичного адреса. Сам smoke может
         # ходить в WAF по другому имени (make smoke запускает его в сети нагрузочного
-        # стенда, на которую не действует лимит WAF 10 запросов в минуту).
+        # стенда, на которую не действует лимит WAF 50 запросов в минуту).
         self.public = (os.getenv("PUBLIC_BASE_URL") or env.get("PUBLIC_BASE_URL", "https://localhost")).rstrip("/")
         self.base = (os.getenv("SMOKE_BASE_URL") or self.public).rstrip("/")
         self.mailpit = os.getenv("SMOKE_MAILPIT_URL", "https://127.0.0.1:" + os.getenv("MAILPIT_PORT", env.get("MAILPIT_PORT", "8025"))).rstrip("/")

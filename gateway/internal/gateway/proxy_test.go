@@ -22,7 +22,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"simple-vault/gateway/internal/auth"
-	"simple-vault/gateway/internal/ratelimit"
 )
 
 const userID = "bf618afa-1bb8-47b6-b92f-9653850ec8db"
@@ -71,7 +70,7 @@ func target(t *testing.T, address string) *url.URL {
 	return parsed
 }
 
-func fixture(t *testing.T, authHandler, secretsHandler http.Handler, limit int) (*Handler, string) {
+func fixture(t *testing.T, authHandler, secretsHandler http.Handler) (*Handler, string) {
 	t.Helper()
 	if authHandler == nil {
 		authHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
@@ -83,7 +82,7 @@ func fixture(t *testing.T, authHandler, secretsHandler http.Handler, limit int) 
 	t.Cleanup(authServer.Close)
 	t.Cleanup(secretsServer.Close)
 	verifier, token := verifierAndToken(t)
-	h := New(target(t, authServer.URL), target(t, secretsServer.URL), verifier, ratelimit.New(limit, time.Minute), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := New(target(t, authServer.URL), target(t, secretsServer.URL), verifier, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(h.CloseIdleConnections)
 	return h, token
 }
@@ -139,7 +138,7 @@ func TestProxyPreservesPathQueryBodyAndUpstreamResponse(t *testing.T) {
 			_, _ = io.WriteString(w, `{"upstream":"unchanged"}`)
 		}
 	})
-	h, token := fixture(t, upstream, upstream, 100)
+	h, token := fixture(t, upstream, upstream)
 	cases := []struct {
 		method, path string
 		status       int
@@ -188,7 +187,7 @@ func TestProxyReplacesSpoofedHeadersAfterHopByHopRemoval(t *testing.T) {
 			t.Error("public auth received client identity")
 		}
 	}
-	h, token := fixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authCalls.Add(1); check(r, false); w.WriteHeader(200) }), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secretCalls.Add(1); check(r, true); w.WriteHeader(200) }), 100)
+	h, token := fixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authCalls.Add(1); check(r, false); w.WriteHeader(200) }), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secretCalls.Add(1); check(r, true); w.WriteHeader(200) }))
 	for _, path := range []string{"/secrets/id", "/auth/register"} {
 		r := httptest.NewRequest("POST", path, strings.NewReader(`{}`))
 		r.RemoteAddr = "198.51.100.9:12345"
@@ -215,7 +214,7 @@ func TestProxyReplacesSpoofedHeadersAfterHopByHopRemoval(t *testing.T) {
 func TestSecretsRejectMissingMalformedOrDuplicateAuthorization(t *testing.T) {
 	var calls atomic.Int32
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(200) })
-	h, token := fixture(t, upstream, upstream, 100)
+	h, token := fixture(t, upstream, upstream)
 	for _, values := range [][]string{nil, {"Basic invalid"}, {"Bearer invalid"}, {"Bearer " + token, "Bearer " + token}} {
 		r := httptest.NewRequest("GET", "/secrets/id", nil)
 		r.Header["Authorization"] = values
@@ -236,7 +235,7 @@ func TestSecretsRejectMissingMalformedOrDuplicateAuthorization(t *testing.T) {
 func TestRoutesAndMethodsAreRestricted(t *testing.T) {
 	var calls atomic.Int32
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(200) })
-	h, _ := fixture(t, upstream, upstream, 100)
+	h, _ := fixture(t, upstream, upstream)
 	for _, path := range []string{"/", "/auth/anything", "/auth/login/", "/secretsevil", "/health/ready"} {
 		assertError(t, perform(h, "POST", path, `{}`, ""), 404, "not_found")
 	}
@@ -255,45 +254,12 @@ func TestRoutesAndMethodsAreRestricted(t *testing.T) {
 	}
 }
 
-func TestLoginLimitUsesPeerIPAndCannotBeBypassedWithForwardedHeaders(t *testing.T) {
-	var calls atomic.Int32
-	h, _ := fixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(200) }), nil, 1)
-	if w := perform(h, "POST", "/auth/login", `{}`, ""); w.Code != 200 {
-		t.Fatal("first login rejected")
-	}
-	for _, fakeIP := range []string{"203.0.113.1", "203.0.113.2"} {
-		r := httptest.NewRequest("POST", "/auth/login", strings.NewReader(`{}`))
-		r.RemoteAddr = "198.51.100.9:54321"
-		r.Header.Set("X-Forwarded-For", fakeIP)
-		r.Header.Set("X-Real-IP", fakeIP)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		assertError(t, w, 429, "rate_limited")
-		if seconds, err := strconv.Atoi(w.Header().Get("Retry-After")); err != nil || seconds < 1 {
-			t.Fatal("invalid Retry-After")
-		}
-	}
-	r := httptest.NewRequest("POST", "/auth/login", strings.NewReader(`{}`))
-	r.RemoteAddr = "198.51.100.10:12345"
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatal("another peer incorrectly rate limited")
-	}
-	if w := perform(h, "POST", "/auth/register", `{}`, ""); w.Code != 200 {
-		t.Fatal("registration incorrectly rate limited")
-	}
-	if calls.Load() != 3 {
-		t.Fatalf("rate limited requests reached upstream: %d", calls.Load())
-	}
-}
-
 func TestUpstreamErrorsAreJSONAndDoNotLeakCredentials(t *testing.T) {
 	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	closed.Close()
 	verifier, _ := verifierAndToken(t)
 	var logs bytes.Buffer
-	h := New(target(t, closed.URL), target(t, closed.URL), verifier, ratelimit.New(100, time.Minute), slog.New(slog.NewTextHandler(&logs, nil)))
+	h := New(target(t, closed.URL), target(t, closed.URL), verifier, slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(h.CloseIdleConnections)
 	w := perform(h, "POST", "/auth/register?secret=sensitive-query", `{"password":"sensitive-password"}`, "")
 	assertError(t, w, 502, "upstream_unavailable")
@@ -309,7 +275,7 @@ func TestProxyTimeoutCancelsUpstream(t *testing.T) {
 		<-r.Context().Done()
 		close(canceled)
 	})
-	h, _ := fixture(t, upstream, nil, 100)
+	h, _ := fixture(t, upstream, nil)
 	h.requestTimeout = 30 * time.Millisecond
 	w := perform(h, "POST", "/auth/register", `{}`, "")
 	assertError(t, w, 504, "upstream_timeout")
@@ -327,7 +293,7 @@ func TestClientCancellationCancelsUpstream(t *testing.T) {
 		close(entered)
 		<-r.Context().Done()
 		close(canceled)
-	}), nil, 100)
+	}), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := httptest.NewRequest("POST", "/auth/register", strings.NewReader(`{}`)).WithContext(ctx)

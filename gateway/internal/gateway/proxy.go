@@ -7,20 +7,17 @@ import (
 	"io"
 	"log"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"simple-vault/gateway/internal/acl"
 	"simple-vault/gateway/internal/auth"
 	"simple-vault/gateway/internal/metrics"
-	"simple-vault/gateway/internal/ratelimit"
 )
 
 type infoKey struct{}
@@ -40,7 +37,6 @@ type Handler struct {
 	authTokenProxy *httputil.ReverseProxy
 	secretsProxy   *httputil.ReverseProxy
 	verifier       *auth.Verifier
-	limiter        *ratelimit.Limiter
 	logger         *slog.Logger
 	transport      *http.Transport
 	requestTimeout time.Duration
@@ -59,12 +55,12 @@ func WithACL(policy acl.Policy, resolver acl.Resolver) Option {
 
 func WithMetrics(m *metrics.Metrics) Option { return func(h *Handler) { h.metrics = m } }
 
-func New(authURL, secretsURL *url.URL, verifier *auth.Verifier, limiter *ratelimit.Limiter, logger *slog.Logger, options ...Option) *Handler {
+func New(authURL, secretsURL *url.URL, verifier *auth.Verifier, logger *slog.Logger, options ...Option) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	h := &Handler{
-		verifier: verifier, limiter: limiter, logger: logger, requestTimeout: 15 * time.Second,
+		verifier: verifier, logger: logger, requestTimeout: 15 * time.Second,
 		transport: &http.Transport{
 			DialContext:       (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			ForceAttemptHTTP2: true, MaxIdleConns: 100, MaxIdleConnsPerHost: 16,
@@ -154,15 +150,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "auth_register", "auth_login":
 		if !allowMethod(w, r, http.MethodPost) {
 			return
-		}
-		if info.route == "auth_login" {
-			if allowed, retryAfter := h.limiter.Allow(ipString(info.clientIP)); !allowed {
-				info.denied = "rate_limited"
-				h.metrics.Denied("rate_limited")
-				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retryAfter.Seconds())))))
-				writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many login attempts")
-				return
-			}
 		}
 		h.authProxy.ServeHTTP(w, r)
 	case "auth_me":

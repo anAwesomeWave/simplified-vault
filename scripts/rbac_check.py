@@ -61,7 +61,7 @@ def expect(what, status, want, payload=None, error=None):
 
 
 def login(email, password=PASSWORD, want=200, error=None):
-    # Вход ограничен 5 попытками в минуту с IP на каждой реплике gateway.
+    # 429 может вернуть общий лимит WAF для API.
     for _ in range(4):
         status, payload, headers = call("POST", "/auth/login", body={"email": email, "password": password})
         if status != 429:

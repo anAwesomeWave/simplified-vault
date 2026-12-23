@@ -37,7 +37,7 @@ func New() *Metrics {
 		}, []string{"route"}),
 		denied: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "vault_gateway_denied_total",
-			Help: "Requests rejected by the gateway: acl, admin_acl, unauthorized, forbidden (RBAC) or rate_limited.",
+			Help: "Requests rejected by the gateway: acl, admin_acl, unauthorized or forbidden (RBAC).",
 		}, []string{"reason"}),
 		upstreamErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "vault_gateway_upstream_errors_total",
